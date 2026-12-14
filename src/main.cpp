@@ -40,19 +40,19 @@ constexpr uint32_t weatherConnectionMs = 20000;
 enum class View { Menu, Clock, Timer, Alarm, SetTime, Display, Power, Weather, Ir, IrCapture, IrFiles, IrManage,
                   IrRename, IrDelete, IrButtons, IrFavorites, IrWifi, IrBle, Motion, Mic, Speaker, Wifi, WifiName,
                   WifiPassword, WifiSaved, Settings, Ai, AiAsk, AiSetup, AIChat, Calculator, GameSelect,
-                  GamePlay, UiFlow };
+                  GamePlay, Brightness, UiFlow };
 struct MenuItem { View view; const char* title; };
 constexpr MenuItem menu[] = {
-    {View::Clock, "Clock"}, {View::Weather, "Weather"}, {View::Ir, "IR remote"}, {View::IrFiles, "Files"},
+    {View::Clock, "Clock"}, {View::Weather, "Weather"}, {View::Ir, "IR remote"},
     {View::Timer, "Timer"}, {View::Alarm, "Alarm"},
     {View::Wifi, "Wi-Fi"}, {View::Settings, "Settings"},
-    {View::Motion, "Motion"}, {View::Mic, "Microphone"}, {View::Speaker, "Speaker"},
     {View::Ai, "Bluetooth AI"}, {View::Calculator, "Calculator"}, {View::AIChat, "AI"}, {View::GameSelect, "Games"},
     {View::IrWifi, "Wi-Fi remote"},
     {View::UiFlow, "Bruce"},
 };
 constexpr MenuItem settingsMenu[] = {
     {View::Wifi, "Wi-Fi"}, {View::Display, "Display"}, {View::Power, "Power saver"}, {View::SetTime, "Set time"},
+    {View::Brightness, "Brightness"}, {View::Motion, "Motion"}, {View::Mic, "Microphone"}, {View::Speaker, "Speaker"},
 };
 size_t settingsIndex = 0;
 View wifiBack = View::Menu, filesBack = View::Ir, irWifiBack = View::Ir;
@@ -86,6 +86,8 @@ int editHour = 12, editMinute = 0, editField = 0;
 bool dateKnown = false;
 bool nightMode = false, autoBlank = false, blanked = false;
 bool powerSaver = false;
+int displayLevel = 2;
+constexpr char FW_VERSION[] = __DATE__ " " __TIME__;
 uint32_t lastInput = 0, captureStarted = 0, lastSound = 0;
 uint8_t ringCount = 0;
 size_t irChoice = 0, irIndex = 0;
@@ -583,7 +585,14 @@ void eraseEditorCharacter() {
 }
 
 void brightness() {
-    M5.Display.setBrightness(blanked ? 0 : powerSaver ? (nightMode ? 12 : 28) : nightMode ? 22 : 100);
+    static const uint8_t day[3] = {30, 60, 100};
+    static const uint8_t nightDay[3] = {8, 14, 22};
+    static const uint8_t saverDay[3] = {10, 18, 28};
+    static const uint8_t saverNight[3] = {6, 9, 12};
+    const uint8_t level = constrain(displayLevel, 0, 2);
+    M5.Display.setBrightness(blanked ? 0 : powerSaver
+        ? (nightMode ? saverNight[level] : saverDay[level])
+        : nightMode ? nightDay[level] : day[level]);
 }
 
 void applyPowerSaver() {
@@ -959,6 +968,13 @@ void updateTools(bool select, bool next) {
                 if (!powerSaver && WiFi.getMode() == WIFI_OFF) startWifi();
             }
             break;
+        case View::Brightness:
+            if (select) {
+                displayLevel = (displayLevel + 1) % 3;
+                settings.putInt("bright-level", displayLevel);
+                brightness();
+            }
+            break;
         case View::Weather:
             if (next) weatherForecastTab = !weatherForecastTab;
             if (select || (!weatherOffline && !powerSaver && !weather::report().valid && !weatherRequested && canFetchWeather())) requestWeather();
@@ -1324,17 +1340,31 @@ void drawTool() {
             textLine("Screen sleeps in 8s", 155);
             textLine("Wi-Fi sleeps when idle", 185);
             break;
+        case View::Brightness:
+            toolHeader("Brightness");
+            static const char* levelNames[] = {"Dim", "Normal", "Bright"};
+            textLine(levelNames[constrain(displayLevel, 0, 2)], 92);
+            screen.drawRoundRect(17, 122, 101, 14, 5, dateColor);
+            screen.fillRect(19, 125, (constrain(displayLevel, 0, 2) + 1) * 97 / 3, 8, minuteColor);
+            textLine("M5: Change", 168);
+            break;
         case View::Weather:
             drawWeather();
             break;
         case View::Settings:
             toolHeader("Settings");
+            screen.setFont(&fonts::Font2);
+            screen.setTextSize(1);
+            screen.setTextColor(0x8B84A0);
+            textLine("fw " + String(FW_VERSION), 56);
             for (size_t i = 0; i < sizeof(settingsMenu) / sizeof(*settingsMenu); ++i) {
-                const int y = 74 + i * 31;
-                if (i == settingsIndex) screen.fillRoundRect(9, y - 12, 117, 25, 8, 0x4A3966);
+                const int y = 70 + i * 18;
+                if (i == settingsIndex) screen.fillRoundRect(9, y - 8, 117, 16, 7, 0x4A3966);
+                screen.setTextColor(i == settingsIndex ? hourColor : dateColor);
                 textLine(settingsMenu[i].title, y);
             }
-            textLine("M5: Open / B: Next", 198);
+            screen.setTextColor(0x8B84A0);
+            textLine("M5: Open / B: Next", 208);
             break;
         case View::Ir:
             toolHeader("IR remote");
@@ -1906,6 +1936,7 @@ void setup() {
     nightMode = settings.getBool("night", false);
     autoBlank = settings.getBool("auto-blank", false);
     powerSaver = settings.getBool("power-save", false);
+    displayLevel = settings.getInt("bright-level", 2);
     weatherOffline = settings.getBool("weather-off", false);
     favorites = settings.getString("favorites");
     finishIrFileEdit();
@@ -2044,7 +2075,9 @@ void loop() {
         else if (view == View::IrWifi) changeView(irWifiBack);
         else if (view == View::WifiSaved) changeView(View::Wifi);
         else if (view == View::Wifi) changeView(wifiBack);
-        else if (view == View::Display || view == View::Power || view == View::SetTime) changeView(View::Settings);
+        else if (view == View::Display || view == View::Power || view == View::SetTime ||
+                 view == View::Brightness || view == View::Motion || view == View::Mic || view == View::Speaker)
+            changeView(View::Settings);
         else changeView(View::Menu);
         redraw = true;
     } else if (M5.BtnB.wasHold() && isTextEditor(view) && !suppressClick) {
