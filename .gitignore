@@ -2,3 +2,5 @@
 .venv/
 backups/
 android/.build/
+
+crashlog*.txt
