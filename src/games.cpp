@@ -365,7 +365,6 @@ void pongServe(int dir) {
     s.pvx = 1.7f * cosf(a) * dir;
     s.pvy = 1.7f * sinf(a);
     if (fabsf(s.pvx) < 0.7f) s.pvx = 0.7f * dir;
-    s.serveP = 0;
 }
 void pongStart() {
     s.score = 0; s.psA = 0; s.psB = 0; s.over = 0;
@@ -606,10 +605,10 @@ void furryDraw() {
     } else if (s.pattern == 1) {  // solid overlay band
         cv.fillRect(0, 0, W, 8, mix565(s.bg, s.ink, 24));
     }
-    // cat sprite with tilt
+    // cat sprite (tilt approximated by horizontal shift)
     catCv.fillScreen(s.bg);
     drawCat(s.fur, s.ink, s.blush, s.eyes, s.gear, catCv);
-    cv.pushRotated(s.tilt * 0.6f, W / 2, 118, &catCv);
+    cv.pushSprite(W / 2 - 60 + s.tilt, 56, &catCv);
     // header-ish labels
     cv.setFont(&fonts::Font2);
     cv.setTextSize(1);

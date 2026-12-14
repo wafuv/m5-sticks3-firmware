@@ -1967,7 +1967,7 @@ void loop() {
     wifiTransfer::poll();
     pollWifi();
 
-    else if (view == View::Calculator) updateCalculator();
+    if (view == View::Calculator) updateCalculator();
 
     const uint32_t now = millis();
     static uint32_t lastDraw = 0;
