@@ -174,7 +174,8 @@ String wifiSection() {
         const String info = wifiInfoFn();
         for (int start = 0; start >= 0;) {
             const int end = info.indexOf('\n', start);
-            const String line = info.substring(start, end < 0 ? info.length() : end).trim();
+            String line = info.substring(start, end < 0 ? info.length() : end);
+            line.trim();
             start = end < 0 ? -1 : end + 1;
             if (line.startsWith("current=")) page += "<p>Current: <b>" + htmlEscape(line.substring(8)) + "</b></p>";
             else if (line.startsWith("saved=")) {
