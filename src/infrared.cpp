@@ -430,12 +430,7 @@ size_t buttonCount(const String& name) {
     return count;
 }
 
-bool sendFile(const String& name, size_t button) {
-    const String text = loadFile(name);
-    Signal signal;
-    if (!readButton(text, findButton(text, button), signal)) {
-        return false;
-    }
+bool sendSignal(const Signal& signal) {
     if (!transmitterReady) {
         rmt_config_t config = RMT_DEFAULT_CONFIG_TX(GPIO_NUM_46, tx);
         config.clk_div = 80;
@@ -459,6 +454,23 @@ bool sendFile(const String& name, size_t button) {
         }
     }
     return rmt_write_items(tx, items, (signal.count + 1) / 2, true) == ESP_OK;
+}
+
+bool sendFile(const String& name, size_t button) {
+    const String text = loadFile(name);
+    Signal signal;
+    if (!readButton(text, findButton(text, button), signal)) {
+        return false;
+    }
+    return sendSignal(signal);
+}
+
+bool sendParsed(const String& protocol, uint32_t address, uint32_t command) {
+    Signal signal;
+    if (!encodeParsed(protocol, address, command, signal)) {
+        return false;
+    }
+    return sendSignal(signal);
 }
 
 void serialCommand(const char* command) {

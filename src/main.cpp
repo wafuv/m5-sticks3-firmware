@@ -462,7 +462,7 @@ bool joinWifi(const String& network, const String& password) {
         wifiNotice = "Already connected";
         return true;
     }
-    WiFi.mode(WIFI_STA);
+    WiFi.mode(wifiTransfer::accessPoint() ? WIFI_AP_STA : WIFI_STA);
     WiFi.setAutoReconnect(false);
     wifiResults.reset();
     wifiNetworks = WIFI_SCAN_FAILED;
@@ -485,6 +485,24 @@ void stopWifiRadio() {
     wifiResults.reset();
     wifiNetworks = WIFI_SCAN_FAILED;
     wifiIndex = std::min(wifiIndex, 1);
+}
+
+bool wifiJoinRemote(const String& ssid, const String& password) {
+    String pass = password;
+    if (pass.isEmpty()) {
+        for (size_t i = 0; i < savedWifiCount(); ++i) {
+            if (ssid == wifiProfiles[i].ssid) { pass = wifiProfiles[i].password; break; }
+        }
+    }
+    return joinWifi(ssid, pass);
+}
+
+String wifiRemoteInfo() {
+    String out = "current=";
+    out += WiFi.status() == WL_CONNECTED ? WiFi.SSID() : (wifiName.isEmpty() ? "-" : wifiName);
+    out += '\n';
+    for (size_t i = 0; i < savedWifiCount(); ++i) out += "saved=" + String(wifiProfiles[i].ssid) + '\n';
+    return out;
 }
 
 bool setWifiEnabled(bool enabled) {
@@ -2210,6 +2228,7 @@ void setup() {
         }
     }
     weather::begin();
+    wifiTransfer::setWifiHandlers(wifiJoinRemote, wifiRemoteInfo);
     applyPowerSaver();
     lastInput = millis();
 

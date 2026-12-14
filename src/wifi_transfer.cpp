@@ -13,6 +13,8 @@ WiFiUDP dnsServer;
 bool running = false, hotspot = false, routes = false, dnsActive = false;
 String sessionKey, uploadName, uploadData;
 bool uploadValid = false, uploaded = false;
+WifiJoinFn wifiJoinFn = nullptr;
+WifiInfoFn wifiInfoFn = nullptr;
 
 String lastSend = "Idle";
 
@@ -136,6 +138,59 @@ void pollDns() {
     dnsServer.endPacket();
 }
 
+String htmlEscape(const String& text) {
+    String out;
+    out.reserve(text.length());
+    for (size_t i = 0; i < text.length(); ++i) {
+        const char c = text[i];
+        if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '&') out += "&amp;";
+        else if (c == '"') out += "&quot;";
+        else out += c;
+    }
+    return out;
+}
+
+String urlEncode(const String& text) {
+    String out;
+    out.reserve(text.length() * 3);
+    for (size_t i = 0; i < text.length(); ++i) {
+        const char c = text[i];
+        if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') out += c;
+        else {
+            char hex[4];
+            snprintf(hex, sizeof(hex), "%%%02X", static_cast<unsigned char>(c));
+            out += hex;
+        }
+    }
+    return out;
+}
+
+String wifiSection() {
+    if (!wifiJoinFn) return "";
+    String page = "<h2>Wi-Fi network</h2>";
+    if (wifiInfoFn) {
+        const String info = wifiInfoFn();
+        for (int start = 0; start >= 0;) {
+            const int end = info.indexOf('\n', start);
+            const String line = info.substring(start, end < 0 ? info.length() : end).trim();
+            start = end < 0 ? -1 : end + 1;
+            if (line.startsWith("current=")) page += "<p>Current: <b>" + htmlEscape(line.substring(8)) + "</b></p>";
+            else if (line.startsWith("saved=")) {
+                const String ssid = line.substring(6);
+                page += "<p>" + htmlEscape(ssid) + " <a class=send href='/wificonn" + parameter() +
+                    "&amp;ssid=" + urlEncode(ssid) + "'>Connect</a></p>";
+            }
+        }
+    }
+    page += "<form method=post action='/wifijoin" + parameter() +
+        "'><input name=ssid placeholder='Network name (SSID)' required maxlength=32>" +
+        "<input name=pass type=password placeholder='Password (empty for open)' maxlength=63>" +
+        "<button>Connect</button></form>";
+    return page;
+}
+
 void setupRoutes() {
     server.on("/", HTTP_GET, [] {
         if (!authorize()) return;
@@ -152,9 +207,22 @@ void setupRoutes() {
             if (name.isEmpty()) break;
             page += "<li><a href='/file" + parameter() + "&amp;name=" + name + "'>" + name + "</a>"
                 "<a class=send href='/send" + parameter() + "&amp;name=" + name + "'>Send all</a>"
-                "<a class='send del' href='/delete" + parameter() + "&amp;name=" + name + "'>Del</a></li>";
+                "<a class='send del' href='/delete" + parameter() + "&amp;name=" + name + "'>Del</a>";
+            const size_t buttons = infrared::buttonCount(name);
+            for (size_t b = 0; b < buttons; ++b) {
+                const String label = infrared::buttonAt(name, b);
+                page += "<div class=send style='display:block;margin:.2rem 0 .2rem 1rem'>"
+                    "<a href='/send" + parameter() + "&amp;name=" + name + "&amp;button=" + String(b) +
+                    "'>" + htmlEscape(label.isEmpty() ? String("Button ") + (b + 1) : label) + "</a></div>";
+            }
+            page += "</li>";
         }
-        page += "</ul><h2>Weather location</h2><form method=post action='/weather" + parameter() +
+        page += "</ul><h2>Send IR code</h2><form method=get action='/sendraw" + parameter() +
+            "'><select name=proto><option>NEC<option>NECext<option>Samsung32</select>" +
+            "<input name=addr placeholder='Address' required size=8>" +
+            "<input name=cmd placeholder='Command' required size=8>" +
+            "<button>Transmit</button></form>" + wifiSection() +
+            "<h2>Weather location</h2><form method=post action='/weather" + parameter() +
             "'><input name=city placeholder='City' required maxlength=35><input name=lat type=number step=any placeholder='Latitude' required>"
             "<input name=lon type=number step=any placeholder='Longitude' required><button>Save location</button></form>";
         server.send(200, "text/html; charset=utf-8", page);
@@ -231,6 +299,33 @@ void setupRoutes() {
             uploadValid = false;
         }
     });
+    server.on("/sendraw", HTTP_GET, [] {
+        if (!authorize()) return;
+        const String proto = server.arg("proto");
+        char* addrEnd;
+        char* cmdEnd;
+        const unsigned long addr = strtoul(server.arg("addr").c_str(), &addrEnd, 0);
+        const unsigned long cmd = strtoul(server.arg("cmd").c_str(), &cmdEnd, 0);
+        if (addrEnd == server.arg("addr").c_str() || *addrEnd || cmdEnd == server.arg("cmd").c_str() || *cmdEnd ||
+            !infrared::sendParsed(proto, addr, cmd)) {
+            server.send(400, "text/plain", "Bad IR code");
+            return;
+        }
+        lastSend = "Raw " + proto;
+        server.send(200, "text/plain", "OK " + lastSend);
+    });
+    server.on("/wificonn", HTTP_GET, [] {
+        if (!authorize()) return;
+        const String ssid = server.arg("ssid");
+        const bool ok = wifiJoinFn && wifiJoinFn(ssid, "");
+        server.send(ok ? 200 : 400, "text/plain", ok ? "Connecting" : "Join failed");
+    });
+    server.on("/wifijoin", HTTP_POST, [] {
+        if (!authorize()) return;
+        const String ssid = server.arg("ssid"), pass = server.arg("pass");
+        const bool ok = wifiJoinFn && wifiJoinFn(ssid, pass);
+        server.send(ok ? 200 : 400, "text/plain", ok ? "Connecting" : "Join failed - check name and password");
+    });
     server.on("/weather", HTTP_POST, [] {
         if (!authorize()) return;
         const String lat = server.arg("lat"), lon = server.arg("lon");
@@ -300,4 +395,8 @@ void poll() {
 String address() { return (hotspot ? WiFi.softAPIP() : WiFi.localIP()).toString(); }
 String key() { return sessionKey; }
 bool accessPoint() { return hotspot; }
+void setWifiHandlers(WifiJoinFn join, WifiInfoFn info) {
+    wifiJoinFn = join;
+    wifiInfoFn = info;
+}
 }

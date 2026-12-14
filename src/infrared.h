@@ -12,6 +12,7 @@ int captureEdgeCount();
 int receiverLevel();
 String fileAt(size_t index);
 bool sendFile(const String& name, size_t button = 0);
+bool sendParsed(const String& protocol, uint32_t address, uint32_t command);
 String buttonAt(const String& name, size_t index);
 size_t buttonCount(const String& name);
 String loadFile(const String& name);
