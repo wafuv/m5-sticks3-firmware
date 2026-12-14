@@ -608,7 +608,7 @@ void furryDraw() {
     // cat sprite (tilt approximated by horizontal shift)
     catCv.fillScreen(s.bg);
     drawCat(s.fur, s.ink, s.blush, s.eyes, s.gear, catCv);
-    cv.pushSprite(W / 2 - 60 + s.tilt, 56, catCv);
+    cv.pushImage(W / 2 - 60 + s.tilt, 56, 120, 120, catCv.getBuffer(), true);
     // header-ish labels
     cv.setFont(&fonts::Font2);
     cv.setTextSize(1);
