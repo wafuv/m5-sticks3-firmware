@@ -218,7 +218,20 @@ void setupRoutes() {
             }
             page += "</li>";
         }
-        page += "</ul><h2>Send IR code</h2><form method=get action='/sendraw" + parameter() +
+        page += "</ul>";
+        const String names = listing();
+        if (!names.isEmpty()) {
+            page += "<h2>Send file</h2><form method=get action='/send" + parameter() +
+                "'><select name=name>";
+            for (int start = 0; start >= 0;) {
+                const int end = names.indexOf('\n', start);
+                const String name = names.substring(start, end < 0 ? names.length() : end);
+                start = end < 0 ? -1 : end + 1;
+                if (!name.isEmpty()) page += "<option>" + htmlEscape(name) + "</option>";
+            }
+            page += "</select><button>Send</button></form>";
+        }
+        page += "<h2>Send IR code</h2><form method=get action='/sendraw" + parameter() +
             "'><select name=proto><option>NEC<option>NECext<option>Samsung32</select>" +
             "<input name=addr placeholder='Address' required size=8>" +
             "<input name=cmd placeholder='Command' required size=8>" +
