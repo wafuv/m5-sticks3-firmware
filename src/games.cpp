@@ -74,7 +74,9 @@ void header(const char* name) {
     cv.setTextSize(1);
     cv.setTextDatum(top_left);
     cv.setTextColor(COL_ACCENT);
+    cv.setClipRect(4, 0, W - 30, FIELD_TOP - 2);
     cv.drawString(name, 6, 4);
+    cv.clearClipRect();
     char buf[24];
     snprintf(buf, sizeof(buf), "%d", s.score);
     cv.setTextDatum(top_right);
