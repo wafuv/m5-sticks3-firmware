@@ -22,6 +22,7 @@
 #include "infrared.h"
 #include "weather.h"
 #include "wifi_transfer.h"
+#include "games.h"
 
 namespace {
 
@@ -39,7 +40,7 @@ constexpr uint32_t weatherConnectionMs = 20000;
 enum class View { Menu, Clock, Timer, Alarm, SetTime, Display, Power, Weather, Ir, IrCapture, IrFiles, IrManage,
                   IrRename, IrDelete, IrButtons, IrFavorites, IrWifi, IrBle, Motion, Mic, Speaker, Wifi, WifiName,
                   WifiPassword, WifiSaved, Settings, Ai, AiAsk, AiSetup, AIChat, Calculator, GameSelect,
-                  GeometryDash, FlappyBird, Snake, UiFlow };
+                  GamePlay, UiFlow };
 struct MenuItem { View view; const char* title; };
 constexpr MenuItem menu[] = {
     {View::Clock, "Clock"}, {View::Weather, "Weather"}, {View::Ir, "IR remote"}, {View::IrFiles, "Files"},
@@ -145,40 +146,12 @@ uint32_t aiRequestTime = 0;
 
 // Games
 size_t gameCursor = 0;
-int gameScore = 0;
-int gameHighScore = 0;
-int gamePlayerX = 0;
-float gamePlayerY = 0;
-float gameVelY = 0;
-int gameObstacleX = 0;
-int gameObstacleY = 0;
-int gameObstacleW = 0;
-int gameObstacleH = 0;
-int gameObstacleType = 0;
-bool gameObstaclePassed = false;
-uint32_t gameLastTick = 0;
-bool gameOver = false;
-int gameScroll = 0;
-float gameBirdY = 0;
-float gameBirdVelocity = 0;
-uint32_t gameFlapAt = 0;
-int gamePipeX = 0;
-int gamePipeGapY = 0;
-int gameSnakeDir = 0;
-int gameFoodX = 0;
-int gameFoodY = 0;
-uint8_t gameSnakeBX[200], gameSnakeBY[200];
-int gameSnakeLen = 0;
 
 double evalCalc(const String& expr);
 String aiAskOpenRouter(const String& question);
 void drawCalculator();
 void drawAIChat();
 void drawGameSelect();
-void drawGeometryDash();
-void drawFlappyBird();
-void drawSnake();
-void placeSnakeFood();
 
 size_t menuCount() { return uiFlowPartition ? menuSize : menuSize - 1; }
 
@@ -876,42 +849,10 @@ void changeView(View next) {
         aiLoading = false;
         aiWaitingResponse = false;
     } else if (next == View::GameSelect) {
-        gameScore = 0;
-        gameOver = false;
-    } else if (next == View::GeometryDash) {
-        gameOver = false;
-        gameScore = 0;
-        gameObstaclePassed = false;
-        gamePlayerX = 30;
-        gamePlayerY = 198;
-        gameVelY = 0;
-        gameObstacleX = 135;
-        gameObstacleY = 0;
-        gameObstacleW = 14;
-        gameObstacleH = 14;
-        gameObstacleType = 0;
-        gameLastTick = millis();
-        gameScroll = 0;
-    } else if (next == View::FlappyBird) {
-        gameOver = false;
-        gameScore = 0;
-        gameBirdY = 110;
-        gameBirdVelocity = 0;
-        gameFlapAt = 0;
-        gamePipeX = 135;
-        gamePipeGapY = 100;
-        gameLastTick = millis();
-    } else if (next == View::Snake) {
-        gameOver = false;
-        gameScore = 0;
-        gameSnakeLen = 3;
-        gameSnakeDir = 1;
-        for (int i = 0; i < gameSnakeLen; ++i) {
-            gameSnakeBX[i] = 5 - i;
-            gameSnakeBY[i] = 9;
-        }
-        placeSnakeFood();
-        gameLastTick = millis();
+        gameCursor = 0;
+    } else if (next == View::GamePlay) {
+        games::begin();
+        games::start(gameCursor % games::count());
     }
 }
 
@@ -1230,37 +1171,11 @@ void updateTools(bool select, bool next) {
             }
             break;
         case View::GameSelect: {
-            static const View games[] = {View::GeometryDash, View::FlappyBird, View::Snake};
-            constexpr size_t gameCount = sizeof(games) / sizeof(*games);
-            if (next) gameCursor = (gameCursor + 1) % gameCount;
-            if (select) changeView(games[gameCursor]);
+            const int count = games::count();
+            if (next) gameCursor = (gameCursor + 1) % count;
+            if (select) changeView(View::GamePlay);
             break;
         }
-        case View::GeometryDash:
-            if (gameOver) {
-                if (select || next) changeView(view);
-            } else if (select && gamePlayerY + 10 >= 208) {
-                gameVelY = -6.8f;
-            }
-            break;
-        case View::FlappyBird:
-            if (gameOver) {
-                if (select || next) changeView(view);
-            } else if (select && millis() - gameFlapAt > 90) {
-                gameBirdVelocity = -5.0f;
-                gameFlapAt = millis();
-            }
-            break;
-        case View::Snake:
-            if (gameOver) {
-                if (select || next) changeView(view);
-            } else {
-                if (select || next) {
-                    const int dir = (gameSnakeDir + (select ? 3 : 1)) % 4;
-                    if (dir != (gameSnakeDir + 2) % 4) gameSnakeDir = dir;
-                }
-            }
-            break;
         default:
             break;
     }
@@ -1641,15 +1556,6 @@ void drawTool() {
         case View::GameSelect:
             drawGameSelect();
             break;
-        case View::GeometryDash:
-            drawGeometryDash();
-            break;
-        case View::FlappyBird:
-            drawFlappyBird();
-            break;
-        case View::Snake:
-            drawSnake();
-            break;
         default:
             break;
     }
@@ -1791,214 +1697,20 @@ void drawAIChat() {
 
 void drawGameSelect() {
     toolHeader("Games", "M5: Play / B: Next");
-    static const char* titles[] = {"Geometry Dash", "Flappy Bird", "Snake"};
-    static const char* hints[] = {"M5: Jump", "M5: Flap", "A: Left / B: Right"};
+    const int count = games::count();
+    const char* name = games::title(gameCursor % count);
     screen.setFont(&fonts::FreeSansBold12pt7b);
     screen.setTextSize(1);
     screen.setTextColor(hourColor);
-    textLine(titles[gameCursor], 100);
+    textLine(name, 100);
     screen.setFont(&fonts::Font2);
     screen.setTextSize(1);
     screen.setTextColor(dateColor);
-    textLine(hints[gameCursor], 140);
-    screen.fillCircle(gameCursor == 0 ? 40 : gameCursor == 1 ? 74 : 108, 185, 6, 0xDBC3FF);
-    textLine(status, 214);
-}
-
-void updateGeometryDash() {
-    if (gameOver) return;
-    uint32_t now = millis();
-    if (now - gameLastTick < 16) return;
-    gameLastTick = now;
-
-    const float speed = 2.2f + min(gameScore * 0.12f, 2.2f);
-    gameObstacleX -= speed;
-    if (gameObstacleX < -24) {
-        gameObstacleX = 135 + random(30, 90);
-        gameObstaclePassed = false;
-        gameObstacleType = random(0, 2);
-        if (gameObstacleType == 0) {
-            gameObstacleH = 14 + random(0, 20);
-            gameObstacleW = 12 + random(0, 8);
-            gameObstacleY = 208 - gameObstacleH;
-        } else {
-            gameObstacleH = 12 + random(0, 10);
-            gameObstacleW = 14 + random(0, 10);
-            gameObstacleY = 80 + random(0, 70);
-        }
-    }
-    if (!gameObstaclePassed && gameObstacleX + gameObstacleW < gamePlayerX) {
-        gameObstaclePassed = true;
-        ++gameScore;
-        if (gameScore > gameHighScore) gameHighScore = gameScore;
-    }
-
-    gameVelY += 0.5f;
-    gamePlayerY += gameVelY;
-    if (gamePlayerY + 10 >= 208) { gamePlayerY = 198; gameVelY = 0; }
-    if (gamePlayerY < 58) { gamePlayerY = 58; gameVelY = 0; }
-
-    if (gamePlayerX < gameObstacleX + gameObstacleW && gamePlayerX + 10 > gameObstacleX &&
-        gamePlayerY < gameObstacleY + gameObstacleH && gamePlayerY + 10 > gameObstacleY) {
-        gameOver = true;
-    }
-}
-
-void drawGeometryDash() {
-    toolHeader("Geometry Dash", "M5: Jump");
-    screen.drawFastHLine(0, 208, screenWidth, 0x5C5569);
-    if (gameOver) {
-        screen.setFont(&fonts::FreeSansBold12pt7b);
-        screen.setTextColor(0xFF9B9B);
-        textLine("Game Over", 60);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d  Best: %d", gameScore, gameHighScore);
-        textLine(buf, 95);
-        textLine("M5 or B: Restart", 130);
-    } else {
-        screen.fillRect(gamePlayerX, static_cast<int>(gamePlayerY), 10, 10, 0xDBC3FF);
-        const uint32_t obstacleColor = gameObstacleType == 0 ? 0xFF9B9B : 0xFFB36B;
-        screen.fillRect(gameObstacleX, gameObstacleY, gameObstacleW, gameObstacleH, obstacleColor);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d", gameScore);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        textLine(buf, 30);
-    }
-    textLine(status, 214);
-}
-
-void updateFlappyBird() {
-    if (gameOver) return;
-    uint32_t now = millis();
-    if (now - gameLastTick < 16) return;
-    gameLastTick = now;
-
-    gameBirdVelocity += 0.45f;
-    gameBirdY += gameBirdVelocity;
-    if (gameBirdY < 62) { gameBirdY = 62; if (gameBirdVelocity < 0) gameBirdVelocity = 0; }
-    if (gameBirdY + 10 > 208) { gameOver = true; return; }
-
-    const float speed = 2.3f + min(gameScore * 0.1f, 1.6f);
-    gamePipeX -= speed;
-    if (gamePipeX < -34) {
-        gamePipeX = 135;
-        gamePipeGapY = 74 + random(0, 66);
-        ++gameScore;
-        if (gameScore > gameHighScore) gameHighScore = gameScore;
-    }
-
-    if (gamePipeX < 45 && gamePipeX + 30 > 35 &&
-        gameBirdY + 8 > gamePipeGapY && gameBirdY + 2 < gamePipeGapY + 46) {
-        gameOver = true;
-    }
-}
-
-void drawFlappyBird() {
-    toolHeader("Flappy Bird", "M5: Flap");
-    screen.drawFastHLine(0, 208, screenWidth, 0x5C5569);
-    if (gameOver) {
-        screen.setFont(&fonts::FreeSansBold12pt7b);
-        screen.setTextColor(0xFF9B9B);
-        textLine("Game Over", 60);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d  Best: %d", gameScore, gameHighScore);
-        textLine(buf, 95);
-        textLine("M5 or B: Restart", 130);
-    } else {
-        const int gapBottom = gamePipeGapY + 46;
-        screen.fillRect(gamePipeX, 62, 30, gamePipeGapY - 62, 0x9DE5B0);
-        screen.fillRect(gamePipeX - 2, gamePipeGapY - 4, 34, 6, 0x9DE5B0);
-        screen.fillRect(gamePipeX, gapBottom, 30, 208 - gapBottom, 0x9DE5B0);
-        screen.fillRect(gamePipeX - 2, gapBottom, 34, 6, 0x9DE5B0);
-        const int by = static_cast<int>(gameBirdY);
-        screen.fillRect(35, by, 10, 10, 0xFFE18C);
-        screen.fillRect(38, by + 2, 5, 3, 0xFFF6D8);
-        screen.fillCircle(40, by + 4, 1, 0x141321);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d", gameScore);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        textLine(buf, 30);
-    }
-    textLine(status, 214);
-}
-
-void placeSnakeFood() {
-    for (int tries = 0; tries < 60; ++tries) {
-        const int cx = random(0, 16), cy = random(0, 19);
-        bool freeCell = true;
-        for (int i = 0; i < gameSnakeLen; ++i) {
-            if (gameSnakeBX[i] == cx && gameSnakeBY[i] == cy) { freeCell = false; break; }
-        }
-        if (freeCell) {
-            gameFoodX = cx;
-            gameFoodY = cy;
-            return;
-        }
-    }
-    gameOver = true;
-}
-
-void updateSnake() {
-    if (gameOver) return;
-    uint32_t now = millis();
-    const uint32_t interval = max(80, 150 - gameScore * 3);
-    if (now - gameLastTick < interval) return;
-    gameLastTick = now;
-
-    static const int8_t dx[4] = {0, 1, 0, -1};
-    static const int8_t dy[4] = {-1, 0, 1, 0};
-    const int nx = gameSnakeBX[0] + dx[gameSnakeDir];
-    const int ny = gameSnakeBY[0] + dy[gameSnakeDir];
-    if (nx < 0 || nx >= 16 || ny < 0 || ny >= 19) { gameOver = true; return; }
-    const bool eat = nx == gameFoodX && ny == gameFoodY;
-    const int checkLen = eat ? gameSnakeLen : gameSnakeLen - 1;
-    for (int i = 0; i < checkLen; ++i) {
-        if (gameSnakeBX[i] == nx && gameSnakeBY[i] == ny) { gameOver = true; return; }
-    }
-    for (int i = gameSnakeLen - 1; i > 0; --i) {
-        gameSnakeBX[i] = gameSnakeBX[i - 1];
-        gameSnakeBY[i] = gameSnakeBY[i - 1];
-    }
-    if (eat && gameSnakeLen < 200) ++gameSnakeLen;
-    gameSnakeBX[0] = nx;
-    gameSnakeBY[0] = ny;
-    if (eat) {
-        ++gameScore;
-        if (gameScore > gameHighScore) gameHighScore = gameScore;
-        placeSnakeFood();
-    }
-}
-
-void drawSnake() {
-    toolHeader("Snake", "A: Left / B: Right");
-    if (gameOver) {
-        screen.setFont(&fonts::FreeSansBold12pt7b);
-        screen.setTextColor(0xFF9B9B);
-        textLine("Game Over", 60);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d  Best: %d", gameScore, gameHighScore);
-        textLine(buf, 95);
-        textLine("M5 or B: Restart", 130);
-    } else {
-        screen.drawRect(0, 60, 128, 160, 0x5C5569);
-        screen.fillRect(gameFoodX * 8 + 1, 64 + gameFoodY * 8 + 1, 6, 6, 0xFF9B9B);
-        for (int i = gameSnakeLen - 1; i >= 0; --i) {
-            screen.fillRect(gameSnakeBX[i] * 8 + 1, 64 + gameSnakeBY[i] * 8 + 1, 6, 6,
-                            i == 0 ? 0xDBC3FF : 0x7FB98A);
-        }
-        char buf[32];
-        snprintf(buf, sizeof(buf), "Score: %d", gameScore);
-        screen.setFont(&fonts::Font2);
-        screen.setTextColor(dateColor);
-        textLine(buf, 30);
+    textLine(games::hint(gameCursor % count), 140);
+    for (int i = 0; i < count; ++i) {
+        const int x = 14 + i * ((screenWidth - 28) / max(1, count - 1));
+        screen.fillCircle(x, 185, i == static_cast<int>(gameCursor % count) ? 6 : 3,
+                          i == static_cast<int>(gameCursor % count) ? 0xDBC3FF : 0x5C5569);
     }
     textLine(status, 214);
 }
@@ -2255,9 +1967,6 @@ void loop() {
     wifiTransfer::poll();
     pollWifi();
 
-    if (view == View::GeometryDash) updateGeometryDash();
-    else if (view == View::FlappyBird) updateFlappyBird();
-    else if (view == View::Snake) updateSnake();
     else if (view == View::Calculator) updateCalculator();
 
     const uint32_t now = millis();
@@ -2400,6 +2109,11 @@ void loop() {
         }
     } else if (view == View::Clock && redraw) {
         drawClock(nullptr);
+    } else if (view == View::GamePlay) {
+        if (!blanked && games::frame()) {
+            changeView(View::GameSelect);
+            redraw = true;
+        }
     } else if (view != View::Clock && (redraw || now - lastDraw >= (powerSaver ? 850u : 300u))) {
         drawTool();
         lastDraw = now;
