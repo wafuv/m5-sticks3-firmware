@@ -1470,9 +1470,15 @@ void drawTool() {
         case View::IrWifi:
             toolHeader("Wi-Fi remote", "Hold M5: Back");
             if (status.isEmpty()) {
-                textLine(wifiTransfer::accessPoint() ? "Join StickS3-IR - setup opens automatically" : "Open http://" + wifiTransfer::address() + " on same Wi-Fi", 62);
+                const bool ap = wifiTransfer::accessPoint();
+                const uint32_t netColor = ap ? 0xFFC978 : 0x7BFFB2;
+                screen.fillCircle(13, 57, 4, netColor);
+                screen.setTextColor(netColor);
+                textLine(ap ? "Offline - own Wi-Fi" : "Online - same Wi-Fi", 57);
+                screen.setTextColor(dateColor);
+                textLine(ap ? "Join StickS3-IR - setup opens automatically" : "Open http://" + wifiTransfer::address() + " on same Wi-Fi", 76);
                 const String link = "http://" + wifiTransfer::address() + "/?key=" + wifiTransfer::key();
-                screen.qrcode(link.c_str(), 17, 72, 101, 3, true);
+                screen.qrcode(link.c_str(), 17, 88, 101, 3, true);
                 textLine("Key " + wifiTransfer::key(), 196);
             } else {
                 textLine(status, 100);
