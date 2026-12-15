@@ -1841,9 +1841,9 @@ void drawCalculator() {
     if (calcError) shown = "Error";
     screen.setFont(&fonts::FreeSansBold12pt7b);
     screen.setTextSize(1);
-    while (screen.textWidth(shown) > 120 && shown.length() > 1) shown.remove(0, 1);
+    screen.setTextDatum(middle_center);
     screen.setTextColor(calcError ? 0xFF9B9B : hourColor);
-    screen.drawString(shown, 129, 58);
+    textLine(shown, 58, 126);
 
     screen.setFont(&fonts::Font2);
     screen.setTextSize(1);
