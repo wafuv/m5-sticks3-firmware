@@ -30,33 +30,59 @@ namespace {
 constexpr int screenWidth = 135;
 constexpr int screenHeight = 240;
 constexpr int center = screenWidth / 2;
-constexpr uint32_t background = 0x141321;
-constexpr uint32_t hourColor = 0xF5F0FF;
-constexpr uint32_t minuteColor = 0xCCBAFF;
-constexpr uint32_t dateColor = 0xE2DBEE;
+uint32_t background = 0x141321;
+uint32_t hourColor = 0xF5F0FF;
+uint32_t minuteColor = 0xCCBAFF;
+uint32_t dateColor = 0xE2DBEE;
+int accentTheme = 0;
+
+struct Theme { uint32_t bg, hour, minute, date; const char* name; };
+constexpr Theme themes[] = {
+    {0x141321, 0xF5F0FF, 0xCCBAFF, 0xE2DBEE, "Default"},
+    {0x0B1B26, 0xD8F4FF, 0x6FC3FF, 0x9FC7DE, "Ocean"},
+    {0x0C1A12, 0xE8F5DC, 0x8FD694, 0xA9C7A0, "Forest"},
+    {0x1F1220, 0xFFE9C9, 0xFF9E7D, 0xD8A8B8, "Sunset"},
+    {0x101010, 0xFFFFFF, 0xBBBBBB, 0x888888, "Mono"},
+};
+constexpr size_t themeCount = sizeof(themes) / sizeof(*themes);
+
+void applyTheme() {
+    const Theme& t = themes[constrain(accentTheme, 0, (int)themeCount - 1)];
+    background = t.bg; hourColor = t.hour; minuteColor = t.minute; dateColor = t.date;
+}
 constexpr uint32_t batteryPollMs = 5000;
 constexpr uint32_t wifiIdleMs = 25000;
 constexpr uint32_t weatherConnectionMs = 20000;
 
 enum class View { Menu, Clock, Timer, Alarm, SetTime, Display, Power, Weather, Ir, IrCapture, IrFiles, IrManage,
-                  IrRename, IrDelete, IrButtons, IrFavorites, IrWifi, IrBle, Motion, Mic, Speaker, Wifi, WifiName,
+                  IrRename, IrDelete, IrButtons, IrFavorites, IrWifi, IrBle, IrSchedule, Motion, Mic, Speaker, Wifi, WifiName,
                   WifiPassword, WifiSaved, Settings, Ai, AiAsk, AiSetup, AIChat, Calculator, GameSelect,
-                  GamePlay, Brightness, UiFlow, Hacker };
+                  GamePlay, Brightness, UiFlow, Hacker, Notes, NotesEdit, Theme, Lang };
 struct MenuItem { View view; const char* title; };
 constexpr MenuItem menu[] = {
     {View::Clock, "Clock"}, {View::Weather, "Weather"}, {View::Ir, "IR remote"},
     {View::Timer, "Timer"}, {View::Alarm, "Alarm"},
     {View::Wifi, "Wi-Fi"}, {View::Settings, "Settings"},
     {View::Ai, "Bluetooth AI"}, {View::Calculator, "Calculator"}, {View::AIChat, "AI"}, {View::GameSelect, "Games"},
+    {View::Notes, "Notes"},
     {View::IrWifi, "Wi-Fi remote"},
     {View::Hacker, "Hacker"},
     {View::UiFlow, "Bruce"},
 };
 constexpr MenuItem settingsMenu[] = {
     {View::Wifi, "Wi-Fi"}, {View::Display, "Display"}, {View::Power, "Power saver"}, {View::SetTime, "Set time"},
-    {View::Brightness, "Brightness"}, {View::Motion, "Motion"}, {View::Mic, "Microphone"}, {View::Speaker, "Speaker"},
+    {View::Brightness, "Brightness"}, {View::Theme, "Theme"}, {View::Lang, "Language"}, {View::Motion, "Motion"}, {View::Mic, "Microphone"}, {View::Speaker, "Speaker"},
 };
 size_t settingsIndex = 0;
+constexpr const char* settingsMenuRu[] = {
+    "Wi-Fi", "Экран", "Энергосбережение", "Время", "Яркость", "Тема", "Язык",
+    "Акселерометр", "Микрофон", "Динамик",
+};
+constexpr const char* menuRu[] = {
+    "Часы", "Погода", "ИК-пульт", "Таймер", "Будильник", "Wi-Fi", "Настройки",
+    "Bluetooth AI", "Калькулятор", "ИИ", "Игры", "Заметки", "Wi-Fi ИК", "Хакер", "Bruce",
+};
+bool langRu = false;
 View wifiBack = View::Menu, filesBack = View::Ir, irWifiBack = View::Ir;
 constexpr size_t menuSize = sizeof(menu) / sizeof(*menu);
 constexpr int timerChoices[] = {1, 3, 5, 10, 15, 25};
@@ -85,6 +111,8 @@ int alarmHour = 7, alarmMinute = 0;
 bool alarmEnabled = false;
 time_t lastAlarm = -1;
 int editHour = 12, editMinute = 0, editField = 0;
+int clockFace = 0;
+uint32_t lastClockDraw = 0;
 bool dateKnown = false;
 bool nightMode = false, autoBlank = false, blanked = false;
 bool powerSaver = false;
@@ -95,6 +123,11 @@ uint8_t ringCount = 0;
 size_t irChoice = 0, irIndex = 0;
 bool deleteSelected = false;
 size_t irButton = 0, irButtons = 0, favoriteCursor = 0, sequenceCursor = 0;
+bool schedEnabled = false;
+int schedHour = 22, schedMinute = 0, schedField = 0;
+size_t schedFileIdx = 0;
+String schedFile;
+time_t schedFiredMinute = -1;
 uint32_t sequenceNext = 0, lastWeatherRequest = 0;
 bool sequenceRunning = false, weatherRequested = false;
 bool weatherWaitingForWifi = false;
@@ -115,7 +148,7 @@ struct WifiScan {
 };
 std::atomic<WifiScan*> wifiScanReady{nullptr};
 std::unique_ptr<wifi_ap_record_t[]> wifiResults;
-String selectedNetwork, editorText, pendingNetwork, pendingPassword, wifiNotice;
+String selectedNetwork, editorText, pendingNetwork, pendingPassword, wifiNotice, noteText;
 bool manualNetwork = false;
 size_t editorGroup = 0, editorIndex = 0;
 uint32_t wifiJoinStarted = 0;
@@ -233,6 +266,11 @@ void beginMarqueeFrame() {
     marqueeFrameTime = millis();
 }
 
+static void setLangFont(bool ru) {
+    if (ru) screen.setFont(&fonts::efontJA_12);
+    else screen.setFont(&fonts::Font2);
+}
+
 void textLine(const String& text, int y, int width = 123, int x = center) {
     const int measured = screen.textWidth(text);
     if (measured <= width) {
@@ -281,13 +319,16 @@ void drawMenu() {
     screen.setTextColor(dateColor);
     textLine("StickS3", 32);
     const size_t first = (menuIndex / 4) * 4;
+    setLangFont(langRu);
+    screen.setTextSize(1);
     for (size_t i = first; i < first + 4 && i < menuCount(); ++i) {
         const int y = 55 + (i - first) * 35;
         screen.fillRoundRect(10, y, 115, 29, 11, i == menuIndex ? 0x584176 : 0x292335);
         if (i == menuIndex) screen.fillCircle(22, y + 14, 3, 0xDBC3FF);
         screen.setTextColor(i == menuIndex ? hourColor : dateColor);
-        textLine(menu[i].title, y + 14, 94, 74);
+        textLine(langRu ? menuRu[i] : menu[i].title, y + 14, 94, 74);
     }
+    screen.setFont(&fonts::Font2);
     screen.setTextColor(dateColor);
     textLine("M5: Open / B: Next", 214);
     screen.pushSprite(0, 0);
@@ -296,41 +337,116 @@ void drawMenu() {
 void drawClock(const tm* localTime) {
     beginMarqueeFrame();
     char date[20] = "Sync time via USB";
-    char hours[3] = "--";
-    char minutes[3] = "--";
+    char timeText[12] = "--:--";
+    char secs[4] = "";
+    int hh = -1, mm = -1, ss = -1;
     if (localTime != nullptr) {
         if (dateKnown) {
             strftime(date, sizeof(date), "%a, %d %b", localTime);
         } else {
             strcpy(date, "Manual time");
         }
-        strftime(hours, sizeof(hours), "%H", localTime);
-        strftime(minutes, sizeof(minutes), "%M", localTime);
+        hh = localTime->tm_hour;
+        mm = localTime->tm_min;
+        ss = localTime->tm_sec;
+        snprintf(timeText, sizeof(timeText), "%02d:%02d", hh, mm);
+        snprintf(secs, sizeof(secs), "%02d", ss);
     }
 
     screen.fillScreen(background);
     screen.fillCircle(130, 212, 78, 0x261E3B);
     screen.fillCircle(143, 226, 59, 0x32274D);
     screen.fillCircle(156, 239, 42, 0x3D305F);
-    screen.fillRoundRect(13, 25, 109, 26, 13, 0x2F283E);
+
+    const bool analog = clockFace == 2 || clockFace == 3;
+    if (!analog) {
+        screen.fillRoundRect(13, 25, 109, 26, 13, 0x2F283E);
+        screen.setTextDatum(middle_center);
+        screen.setFont(&fonts::Font2);
+        screen.setTextSize(1);
+        screen.setTextColor(dateColor);
+        textLine(date, 38, 101);
+    }
     drawBattery();
 
+    if (clockFace == 0) {
+        char hours[3], minutes[3];
+        snprintf(hours, sizeof(hours), "%02d", hh < 0 ? 0 : hh);
+        snprintf(minutes, sizeof(minutes), "%02d", mm < 0 ? 0 : mm);
+        if (hh < 0) { hours[0] = hours[1] = hours[2] = 0; minutes[0] = minutes[1] = minutes[2] = 0; }
+        screen.setFont(&fonts::FreeSansBold24pt7b);
+        screen.setTextSize(1.9f, 1.8f);
+        screen.setTextColor(hourColor);
+        textLine(hours, 92);
+        screen.setTextColor(minuteColor);
+        textLine(minutes, 162);
+    } else if (clockFace == 1) {
+        screen.setFont(&fonts::FreeSansBold24pt7b);
+        screen.setTextSize(1.9f, 1.8f);
+        screen.setTextColor(hourColor);
+        textLine(timeText, 96);
+        screen.setFont(&fonts::Font2);
+        screen.setTextSize(1);
+        screen.setTextColor(dateColor);
+        textLine(date, 140, 110);
+    } else if (clockFace == 4) {
+        screen.setFont(&fonts::FreeSansBold24pt7b);
+        screen.setTextSize(1.9f, 1.8f);
+        screen.setTextColor(hourColor);
+        textLine(timeText, 92);
+        screen.setFont(&fonts::Font2);
+        screen.setTextSize(1);
+        screen.setTextColor(minuteColor);
+        textLine(secs[0] ? String("sec ") + secs : "", 128);
+        screen.setTextColor(dateColor);
+        textLine(date, 152, 110);
+    } else {
+        // Analog faces 2 (h/m/s) and 3 (h/m only, larger)
+        const int cx = 67, cy = clockFace == 3 ? 112 : 110;
+        const int r = clockFace == 3 ? 96 : 88;
+        screen.drawCircle(cx, cy, r, 0x584176);
+        screen.drawCircle(cx, cy, r - 1, 0x2F283E);
+        for (int i = 0; i < 60; ++i) {
+            const float a = i * 6.0f * 3.14159265f / 180.0f - 1.5707963f;
+            const bool major = i % 5 == 0;
+            const int r1 = r - (major ? 9 : 4), r2 = r - 1;
+            screen.drawLine(cx + (int)(cosf(a) * r1), cy + (int)(sinf(a) * r1),
+                            cx + (int)(cosf(a) * r2), cy + (int)(sinf(a) * r2),
+                            major ? 0x8B84A0 : 0x3A3450);
+        }
+        if (hh >= 0) {
+            const float hA = ((hh % 12) + mm / 60.0f) * 30.0f * 3.14159265f / 180.0f - 1.5707963f;
+            const float mA = (mm + ss / 60.0f) * 6.0f * 3.14159265f / 180.0f - 1.5707963f;
+            screen.drawLine(cx, cy, cx + (int)(cosf(hA) * r * 0.5f), cy + (int)(sinf(hA) * r * 0.5f), hourColor);
+            screen.drawLine(cx, cy, cx + (int)(cosf(mA) * r * 0.78f), cy + (int)(sinf(mA) * r * 0.78f), minuteColor);
+            if (clockFace == 2) {
+                const float sA = ss * 6.0f * 3.14159265f / 180.0f - 1.5707963f;
+                screen.drawLine(cx, cy, cx + (int)(cosf(sA) * r * 0.85f), cy + (int)(sinf(sA) * r * 0.85f), 0xFF9B9B);
+            }
+            screen.fillCircle(cx, cy, 4, 0xDBC3FF);
+        }
+        if (clockFace == 2) {
+            screen.fillRoundRect(13, 18, 109, 24, 12, 0x2F283E);
+            screen.setTextDatum(middle_center);
+            screen.setFont(&fonts::Font2);
+            screen.setTextSize(1);
+            screen.setTextColor(dateColor);
+            textLine(date, 30, 101);
+        } else {
+            screen.setFont(&fonts::Font2);
+            screen.setTextSize(1);
+            screen.setTextDatum(middle_center);
+            screen.setTextColor(dateColor);
+            textLine(date, 216, 110);
+            screen.setTextColor(minuteColor);
+            textLine(timeText, 196);
+        }
+    }
+    screen.setFont(&fonts::Font2);
+    screen.setTextSize(1);
     screen.setTextDatum(middle_center);
-    screen.setFont(&fonts::Font2);
-    screen.setTextSize(1);
     screen.setTextColor(dateColor);
-    textLine(date, 38, 101);
-
-    screen.setFont(&fonts::FreeSansBold24pt7b);
-    screen.setTextSize(1.9f, 1.8f);
-    screen.setTextColor(hourColor);
-    textLine(hours, 92);
-    screen.setTextColor(minuteColor);
-    textLine(minutes, 162);
-    screen.setFont(&fonts::Font2);
-    screen.setTextSize(1);
-    screen.setTextColor(dateColor);
-    textLine("M5: Back", 214);
+    textLine("M5: Back / B: Face", 228);
     screen.pushSprite(0, 0);
 }
 
@@ -586,7 +702,7 @@ String editorKey() {
 }
 
 bool isTextEditor(View current) {
-    return current == View::WifiName || current == View::WifiPassword || current == View::AiAsk || current == View::AiSetup || current == View::IrRename;
+    return current == View::WifiName || current == View::WifiPassword || current == View::AiAsk || current == View::AiSetup || current == View::IrRename || current == View::NotesEdit;
 }
 
 void eraseEditorCharacter() {
@@ -764,8 +880,8 @@ const char* editIrFile(const String& name, const String& newName) {
     return "Storage error";
 }
 
-constexpr View irViews[] = {View::IrCapture, View::IrFiles, View::IrFavorites, View::IrWifi, View::IrBle};
-constexpr const char* irLabels[] = {"Record", "Saved remotes", "Favorites", "Wi-Fi transfer", "Bluetooth transfer"};
+constexpr View irViews[] = {View::IrCapture, View::IrFiles, View::IrFavorites, View::IrWifi, View::IrBle, View::IrSchedule};
+constexpr const char* irLabels[] = {"Record", "Saved remotes", "Favorites", "Wi-Fi transfer", "Bluetooth transfer", "Schedule"};
 
 void ring() {
     ringCount = 6;
@@ -829,15 +945,23 @@ void changeView(View next) {
         irButtons = infrared::buttonCount(irFile);
     } else if (next == View::IrFavorites) {
         favoriteCursor = 0;
+    } else if (next == View::IrSchedule) {
+        schedField = 0;
+        schedFileIdx = 0;
+        while (infrared::fileAt(schedFileIdx) != schedFile && !infrared::fileAt(schedFileIdx).isEmpty()) ++schedFileIdx;
+        if (schedFile.isEmpty()) schedFile = infrared::fileAt(0);
     } else if (next == View::IrWifi) {
         irWifiBack = previous == View::Menu ? View::Menu : View::Ir;
         if (!wifiEnabled) status = "Turn on Wi-Fi";
         else if (wifiNetworks == WIFI_SCAN_RUNNING || !pendingNetwork.isEmpty()) status = "Wi-Fi busy";
         else if (!wifiTransfer::start()) status = "Wi-Fi error";
+    } else if (next == View::Notes) {
+        noteText = infrared::loadNote();
     } else if (isTextEditor(next)) {
         editorGroup = next == View::AiAsk ? 5 : 1;
         editorIndex = 0;
-        editorText = next == View::IrRename ? irFile.substring(0, irFile.length() - 3) : String();
+        editorText = next == View::IrRename ? irFile.substring(0, irFile.length() - 3) :
+                     next == View::NotesEdit ? noteText : String();
     } else if (next == View::Wifi) {
         wifiIndex = 0;
         if (previous == View::Settings || previous == View::Menu) {
@@ -886,6 +1010,7 @@ void closeTextEditor() {
     if (view == View::AiAsk) changeView(View::Ai);
     else if (view == View::AiSetup) changeView(View::AIChat);
     else if (view == View::IrRename) changeView(View::IrManage);
+    else if (view == View::NotesEdit) changeView(View::Notes);
     else if (view == View::WifiPassword && manualNetwork) {
         changeView(View::WifiName);
         editorText = selectedNetwork;
@@ -922,6 +1047,11 @@ void submitTextEditor() {
             changeView(View::IrFiles);
             status = "File renamed";
         }
+    } else if (view == View::NotesEdit) {
+        noteText = editorText;
+        infrared::saveNote(noteText);
+        status = "Note saved";
+        changeView(View::Notes);
     } else if (view == View::WifiName) {
         if (editorText.isEmpty()) status = "Enter a network name";
         else { selectedNetwork = editorText; changeView(View::WifiPassword); }
@@ -992,6 +1122,19 @@ void updateTools(bool select, bool next) {
                 brightness();
             }
             break;
+        case View::Theme:
+            if (select) {
+                accentTheme = (accentTheme + 1) % themeCount;
+                settings.putInt("accent-theme", accentTheme);
+                applyTheme();
+            }
+            break;
+        case View::Lang:
+            if (select) {
+                langRu = !langRu;
+                settings.putBool("lang-ru", langRu);
+            }
+            break;
         case View::Weather:
             if (next) weatherForecastTab = !weatherForecastTab;
             if (select || (!weatherOffline && !powerSaver && !weather::report().valid && !weatherRequested && canFetchWeather())) requestWeather();
@@ -1054,6 +1197,35 @@ void updateTools(bool select, bool next) {
             else if (select && irButton < irButtons) status = infrared::sendFile(irFile, irButton) ? "Sent" : "Send error";
             else if (select && irButtons) { sequenceRunning = true; sequenceCursor = 0; sequenceNext = millis(); }
             break;
+        case View::Notes:
+            if (select) changeView(View::NotesEdit);
+            break;
+        case View::IrSchedule: {
+            const size_t fileCount = [] {
+                size_t n = 0;
+                while (!infrared::fileAt(n).isEmpty()) ++n;
+                return n;
+            }();
+            if (next) {
+                status = "";
+                if (schedField == 0) {
+                    if (fileCount) { schedFileIdx = (schedFileIdx + 1) % fileCount; schedFile = infrared::fileAt(schedFileIdx); }
+                } else if (schedField == 1) schedHour = (schedHour + 1) % 24;
+                else if (schedField == 2) schedMinute = (schedMinute + 1) % 60;
+                else schedEnabled = !schedEnabled;
+                settings.putBool("sched-on", schedEnabled);
+                settings.putInt("sched-time", schedHour * 60 + schedMinute);
+                settings.putString("sched-file", schedFile);
+            }
+            if (select) {
+                if (++schedField > 3) {
+                    schedField = 0;
+                    status = "Schedule saved";
+                    changeView(View::Ir);
+                }
+            }
+            break;
+        }
         case View::IrFavorites:
             if (next && favoriteAt(++favoriteCursor).isEmpty()) favoriteCursor = 0;
             if (select) {
@@ -1131,10 +1303,12 @@ void updateTools(bool select, bool next) {
         case View::WifiPassword:
         case View::IrRename:
         case View::AiAsk:
-        case View::AiSetup: {
+        case View::AiSetup:
+        case View::NotesEdit: {
             const size_t limit = view == View::WifiName ? 32u : view == View::WifiPassword ? 63u :
                                  view == View::IrRename ? infrared::maxFileStemLength :
-                                 view == View::AiSetup ? 128u : bluetoothAi::maxQuestionBytes;
+                                 view == View::AiSetup ? 128u : view == View::NotesEdit ? 400u :
+                                 bluetoothAi::maxQuestionBytes;
             if (next) editorIndex = (editorIndex + 1) % editorKeyCount();
             if (select) {
                 if (editorGroup == 0 && editorIndex == 0) submitTextEditor();
@@ -1335,6 +1509,16 @@ void drawTool() {
             screen.fillRect(19, 125, (constrain(displayLevel, 0, 2) + 1) * 97 / 3, 8, minuteColor);
             textLine("M5: Change", 168);
             break;
+        case View::Theme:
+            toolHeader("Theme");
+            textLine(themes[constrain(accentTheme, 0, (int)themeCount - 1)].name, 92);
+            screen.fillRoundRect(17, 122, 101, 14, 5, dateColor);
+            screen.fillRect(19, 125, (constrain(accentTheme, 0, (int)themeCount - 1) + 1) * 97 / themeCount, 8, minuteColor);
+            for (size_t i = 0; i < themeCount; ++i) {
+                screen.fillCircle(30 + i * 19, 158, 5, themes[i].hour);
+            }
+            textLine("M5: Change", 190);
+            break;
         case View::Weather:
             drawWeather();
             break;
@@ -1344,19 +1528,21 @@ void drawTool() {
             screen.setTextSize(1);
             screen.setTextColor(0x8B84A0);
             textLine("fw " + String(FW_VERSION), 56);
+            setLangFont(langRu);
             for (size_t i = 0; i < sizeof(settingsMenu) / sizeof(*settingsMenu); ++i) {
-                const int y = 70 + i * 18;
+                const int y = 62 + i * 15;
                 if (i == settingsIndex) screen.fillRoundRect(9, y - 8, 117, 16, 7, 0x4A3966);
                 screen.setTextColor(i == settingsIndex ? hourColor : dateColor);
-                textLine(settingsMenu[i].title, y);
+                textLine(langRu ? settingsMenuRu[i] : settingsMenu[i].title, y);
             }
+            screen.setFont(&fonts::Font2);
             screen.setTextColor(0x8B84A0);
             textLine("M5: Open / B: Next", 208);
             break;
         case View::Ir:
             toolHeader("IR remote");
             for (size_t i = 0; i < sizeof(irViews) / sizeof(*irViews); ++i) {
-                const int y = 67 + i * 27;
+                const int y = 60 + i * 24;
                 if (i == irChoice) screen.fillRoundRect(9, y - 11, 117, 23, 8, 0x4A3966);
                 textLine(irLabels[i], y);
             }
@@ -1370,6 +1556,14 @@ void drawTool() {
         case View::IrFiles:
             toolHeader(filesBack == View::Menu ? "Files" : "Saved IR");
             textLine(irFile.isEmpty() ? "No IR files" : irFile, 88);
+            {
+                const size_t total = infrared::fsTotalBytes(), used = infrared::fsUsedBytes();
+                if (total) {
+                    char buf[40];
+                    snprintf(buf, sizeof(buf), "Free %u KB / %u KB", (unsigned)((total - used) / 1024), (unsigned)(total / 1024));
+                    textLine(buf, 106);
+                }
+            }
             if (!irFile.isEmpty()) {
                 textLine("M5: Open / B: Next", 122);
                 textLine("Hold B: Manage file", 152);
@@ -1415,6 +1609,49 @@ void drawTool() {
                 textLine("M5: Send / B: Next", 145);
                 textLine(status, 178);
             } else textLine("No favorites yet", 100);
+            break;
+        }
+        case View::IrSchedule: {
+            toolHeader("IR schedule");
+            static const char* fieldNames[] = {"File", "Hour", "Minute", "Enabled"};
+            const String fileName = schedFile.isEmpty() ? String("(no files)") : schedFile;
+            const String values[] = {fileName,
+                String(schedHour < 10 ? "0" : "") + String(schedHour),
+                String(schedMinute < 10 ? "0" : "") + String(schedMinute),
+                schedEnabled ? "On" : "Off"};
+            for (int i = 0; i < 4; ++i) {
+                const int y = 66 + i * 30;
+                if (i == schedField) screen.fillRoundRect(9, y - 12, 117, 24, 8, 0x4A3966);
+                screen.setTextDatum(middle_left);
+                screen.setTextColor(i == schedField ? hourColor : dateColor);
+                screen.drawString(fieldNames[i], 16, y);
+                screen.setTextDatum(middle_right);
+                screen.drawString(values[i], 119, y);
+                screen.setTextDatum(middle_center);
+            }
+            textLine("B: Next / M5: Next field", 196);
+            textLine(status, 216);
+            break;
+        }
+        case View::Notes: {
+            toolHeader("Notes", "M5: Edit");
+            if (noteText.isEmpty()) {
+                textLine("No notes yet", 100);
+            } else {
+                screen.setFont(&fonts::efontJA_12);
+                screen.setTextDatum(top_left);
+                int y = 60;
+                int start = 0;
+                while (start < (int)noteText.length() && y < 200) {
+                    int end = noteText.indexOf('\n', start);
+                    if (end < 0) end = noteText.length();
+                    textLine(noteText.substring(start, end), y, 123, center);
+                    start = end + 1;
+                    y += 17;
+                }
+                screen.setTextDatum(middle_center);
+            }
+            textLine(status, 216);
             break;
         }
         case View::IrWifi:
@@ -1517,11 +1754,14 @@ void drawTool() {
         case View::WifiPassword:
         case View::IrRename:
         case View::AiAsk:
-        case View::AiSetup: {
+        case View::AiSetup:
+        case View::NotesEdit: {
             const bool editingPassword = view == View::WifiPassword;
             const bool renamingFile = view == View::IrRename;
+            const bool editingNote = view == View::NotesEdit;
             toolHeader(view == View::AiSetup ? "AI API Key" :
                        view == View::AiAsk ? "Ask AI" : renamingFile ? "Rename IR file" :
+                       editingNote ? "Note" :
                        editingPassword ? "Wi-Fi password" : "Network name",
                        editorText.isEmpty() ? "Hold M5: Back" : "Hold M5: Erase");
             screen.setFont(&fonts::efontJA_12);
@@ -1533,6 +1773,7 @@ void drawTool() {
                 }
                 const char* emptyHint = view == View::AiSetup ? "OpenRouter API key" :
                                         view == View::AiAsk ? "Write your question" :
+                                        editingNote ? "Write a note" :
                                         renamingFile ? "Enter a file name" : "Enter network SSID";
                 textLine(editorText.isEmpty() ? String(emptyHint) : editorText.substring(start), 92);
             } else textLine(selectedNetwork, 67);
@@ -1544,7 +1785,7 @@ void drawTool() {
                 textLine(editorText.isEmpty() ? String(emptyHint) : mask + " " + editorText.length(), 97);
             }
             screen.fillRoundRect(10, 112, 115, 34, 10, 0x4A3966);
-            const char* actions[] = {view == View::AiSetup ? "Save" : view == View::AiAsk ? "Send" : editingPassword ? "Connect" : "Done",
+            const char* actions[] = {view == View::AiSetup || editingNote ? "Save" : view == View::AiAsk ? "Send" : editingPassword ? "Connect" : "Done",
                                      "Erase", renamingFile ? "Cancel" : "Space", "Cancel"};
             screen.setFont(&fonts::efontJA_12);
             textLine(editorGroup == 0 ? String(actions[editorIndex]) : editorKey(), 129);
@@ -2114,10 +2355,19 @@ void setup() {
     autoBlank = settings.getBool("auto-blank", false);
     powerSaver = settings.getBool("power-save", false);
     displayLevel = settings.getInt("bright-level", 2);
+    accentTheme = settings.getInt("accent-theme", 0);
+    applyTheme();
+    langRu = settings.getBool("lang-ru", false);
+    clockFace = ((settings.getInt("clock-face", 0) % 5) + 5) % 5;
     weatherOffline = settings.getBool("weather-off", false);
     favorites = settings.getString("favorites");
     finishIrFileEdit();
     alarmEnabled = settings.getBool("alarm-on", false);
+    schedEnabled = settings.getBool("sched-on", false);
+    const unsigned schedTime = settings.getUInt("sched-time", 1320) % 1440;
+    schedHour = schedTime / 60;
+    schedMinute = schedTime % 60;
+    schedFile = settings.getString("sched-file");
     const unsigned alarmTime = settings.getUInt("alarm-time", 420) % 1440;
     alarmHour = alarmTime / 60;
     alarmMinute = alarmTime % 60;
@@ -2197,6 +2447,13 @@ void loop() {
             ring();
         }
     }
+    if (clockSet && schedEnabled && !schedFile.isEmpty()) {
+        const time_t minute = (time(nullptr) + utcOffset) / 60;
+        if (minute != schedFiredMinute && minute % 1440 == schedHour * 60 + schedMinute) {
+            schedFiredMinute = minute;
+            infrared::sendFile(schedFile);
+        }
+    }
     bool redraw = now - lastBatteryPoll >= (powerSaver ? 15000u : batteryPollMs) && updateBattery();
     const bool connected = WiFi.status() == WL_CONNECTED;
     if (connected != wifiConnected) {
@@ -2248,12 +2505,12 @@ void loop() {
         else if (view == View::IrDelete) changeView(View::IrManage);
         else if (view == View::IrButtons || view == View::IrManage) changeView(View::IrFiles);
         else if (view == View::IrFiles) changeView(filesBack);
-        else if (view == View::IrCapture || view == View::IrFavorites || view == View::IrBle) changeView(View::Ir);
+        else if (view == View::IrCapture || view == View::IrFavorites || view == View::IrBle || view == View::IrSchedule) changeView(View::Ir);
         else if (view == View::IrWifi) changeView(irWifiBack);
         else if (view == View::WifiSaved) changeView(View::Wifi);
         else if (view == View::Wifi) changeView(wifiBack);
         else if (view == View::Display || view == View::Power || view == View::SetTime ||
-                 view == View::Brightness || view == View::Motion || view == View::Mic || view == View::Speaker)
+                 view == View::Brightness || view == View::Theme || view == View::Lang || view == View::Motion || view == View::Mic || view == View::Speaker)
             changeView(View::Settings);
         else changeView(View::Menu);
         redraw = true;
@@ -2283,6 +2540,11 @@ void loop() {
         if (select) { changeView(menu[menuIndex].view); redraw = true; }
     } else if (view == View::Clock) {
         if (select) { changeView(View::Menu); redraw = true; }
+        if (next) {
+            clockFace = (clockFace + 1) % 5;
+            settings.putInt("clock-face", clockFace);
+            redraw = true;
+        }
     } else {
         updateTools(select, next);
         redraw = redraw || select || next;
@@ -2311,11 +2573,13 @@ void loop() {
     } else if (view == View::Clock && clockSet) {
         const time_t local = time(nullptr) + utcOffset;
         const time_t minute = local / 60;
-        if (redraw || minute != lastMinute) {
+        const bool needsFast = clockFace == 2 || clockFace == 4;
+        if (redraw || minute != lastMinute || (needsFast && now - lastClockDraw >= 500)) {
             tm fields;
             gmtime_r(&local, &fields);
             drawClock(&fields);
             lastMinute = minute;
+            lastClockDraw = now;
         }
     } else if (view == View::Clock && redraw) {
         drawClock(nullptr);

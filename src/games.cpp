@@ -57,16 +57,10 @@ State s;
 int rnd(int n) { return n > 0 ? random(0, n) : 0; }
 
 void header(const char* name) {
+    (void)name;
     cv.fillScreen(COL_BG);
     cv.fillRect(0, 0, W, FIELD_TOP - 2, 0x1B1830);
     cv.drawFastHLine(0, FIELD_TOP - 2, W, COL_LINE);
-    cv.setFont(&fonts::FreeSansBold12pt7b);
-    cv.setTextSize(1);
-    cv.setTextDatum(top_left);
-    cv.setTextColor(COL_ACCENT);
-    cv.setClipRect(4, 0, W - 30, FIELD_TOP - 2);
-    cv.drawString(name, 6, 4);
-    cv.clearClipRect();
     char buf[24];
     snprintf(buf, sizeof(buf), "%d", s.score);
     cv.setTextDatum(top_right);

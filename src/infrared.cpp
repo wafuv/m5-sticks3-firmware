@@ -413,6 +413,36 @@ bool importFile(const String& name, const String& data) {
     return count && saveFile(name, data.c_str(), data.length());
 }
 
+bool saveNote(const String& text) {
+    std::lock_guard<std::recursive_mutex> lock(fileMutex);
+    if (!storage() || text.length() > 4000) return false;
+    auto file = LittleFS.open("/notes.txt", FILE_WRITE);
+    if (!file) return false;
+    file.print(text);
+    file.close();
+    return true;
+}
+
+String loadNote() {
+    std::lock_guard<std::recursive_mutex> lock(fileMutex);
+    if (!storage()) return String();
+    auto file = LittleFS.open("/notes.txt", FILE_READ);
+    if (!file) return String();
+    String text = file.readString();
+    file.close();
+    return text;
+}
+
+size_t fsTotalBytes() {
+    std::lock_guard<std::recursive_mutex> lock(fileMutex);
+    return storage() ? LittleFS.totalBytes() : 0;
+}
+
+size_t fsUsedBytes() {
+    std::lock_guard<std::recursive_mutex> lock(fileMutex);
+    return storage() ? LittleFS.usedBytes() : 0;
+}
+
 String buttonAt(const String& name, size_t index) {
     const String text = loadFile(name);
     const int start = findButton(text, index);
