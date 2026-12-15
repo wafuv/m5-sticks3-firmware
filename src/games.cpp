@@ -24,7 +24,6 @@ boykisser::Cat furryCat;
 bool furryDirty = true;
 bool ready = false;
 int current = -1;
-uint32_t holdStart = 0;
 
 struct State {
     int score = 0, best = 0, lives = 3, over = 0;
@@ -102,18 +101,16 @@ void gameOverPanel() {
     cv.setTextDatum(top_left);
 }
 
-bool exitRequested(bool bothButtons) {
-    if (bothButtons) {
-        static uint32_t bothStart = 0;
-        if (M5.BtnA.isPressed() && M5.BtnB.isPressed()) {
-            if (!bothStart) bothStart = millis();
-            if (millis() - bothStart > 800) { bothStart = 0; return true; }
-        } else bothStart = 0;
-        return false;
-    }
-    if (M5.BtnA.wasPressed()) holdStart = millis();
-    if (M5.BtnA.isPressed() && holdStart && millis() - holdStart > 1100) return true;
-    if (!M5.BtnA.isPressed()) holdStart = 0;
+// Exit gesture: hold M5 (BtnA), then press B.
+bool exitRequested() {
+    static uint32_t aStart = 0;
+    static bool bPrev = false;
+    const bool bNow = M5.BtnB.isPressed();
+    const bool bTap = bNow && !bPrev;
+    bPrev = bNow;
+    if (!M5.BtnA.isPressed()) { aStart = 0; return false; }
+    if (!aStart) aStart = millis();
+    if (millis() - aStart >= 500 && bTap) { aStart = 0; return true; }
     return false;
 }
 
@@ -493,7 +490,6 @@ void furryRandomize() {
 
 void furryStart() {
     s.over = 0;
-    holdStart = 0;
     furryRandomize();
 }
 
@@ -547,16 +543,16 @@ void inputFurry() {
     if (M5.BtnA.wasClicked()) furryRandomize();
 }
 
-struct Entry { const char* name; const char* hint; bool isFurry; bool bothExit;
+struct Entry { const char* name; const char* hint; bool isFurry;
                void (*start)(); void (*update)(); void (*draw)(); void (*input)(); };
 const Entry entries[] = {
-    {"Geometry Dash", "A: jump", false, false, dashStart, dashUpdate, dashDraw, inputDash},
-    {"Flappy", "A: flap", false, false, flappyStart, flappyUpdate, flappyDraw, inputFlappy},
-    {"Snake", "A: left / B: right", false, false, snakeStart, snakeUpdate, snakeDraw, inputSnake},
-    {"Breakout", "hold A/B: move", false, true, breakoutStart, breakoutUpdate, breakoutDraw, inputBreakout},
-    {"Pong", "hold A: up / B: down", false, true, pongStart, pongUpdate, pongDraw, inputPong},
-    {"Catch", "hold A: left / B: right", false, true, catchStart, catchUpdate, catchDraw, inputCatch},
-    {"Furry Generator", "A: Generate", true, false, furryStart, nullptr, furryDraw, inputFurry},
+    {"Geometry Dash", "A: jump", false, dashStart, dashUpdate, dashDraw, inputDash},
+    {"Flappy", "A: flap", false, flappyStart, flappyUpdate, flappyDraw, inputFlappy},
+    {"Snake", "A: left / B: right", false, snakeStart, snakeUpdate, snakeDraw, inputSnake},
+    {"Breakout", "hold A/B: move", false, breakoutStart, breakoutUpdate, breakoutDraw, inputBreakout},
+    {"Pong", "hold A: up / B: down", false, pongStart, pongUpdate, pongDraw, inputPong},
+    {"Catch", "hold A: left / B: right", false, catchStart, catchUpdate, catchDraw, inputCatch},
+    {"Furry Generator", "A: Generate", true, furryStart, nullptr, furryDraw, inputFurry},
 };
 
 }  // namespace
@@ -582,7 +578,7 @@ void start(int index) {
 bool frame() {
     if (current < 0 || !ready) return true;
     const Entry& e = entries[current];
-    if (exitRequested(e.bothExit)) return true;
+    if (exitRequested()) return true;
     if (e.input) e.input();
     if (e.isFurry && !furryDirty) return false;
     if (e.update && !s.over) e.update();

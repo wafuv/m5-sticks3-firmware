@@ -133,9 +133,22 @@ bool micPending = false;
 
 // Calculator
 String calcExpr = "0";
-bool calcWaitingOperand = false;
 double calcResult = 0;
+double calcAns = 0;
+bool calcHasAns = false;
+bool calcNeg = false;
+bool calcError = false;
+bool calcShowResult = false;
 uint32_t calcLastInput = 0;
+static const char* calcKeys[] = {
+    "C", "<-", "(", ")", "%",
+    "7", "8", "9", "/", "*",
+    "4", "5", "6", "-", "+",
+    "1", "2", "3", "+/-", "Ans",
+    "0", ".", "=", "pi", "^2"
+};
+constexpr size_t calcKeyCount = sizeof(calcKeys) / sizeof(*calcKeys);
+size_t calcCursor = 0;
 
 // AI (local OpenRouter client)
 String aiApiKey;
@@ -149,7 +162,8 @@ uint32_t aiRequestTime = 0;
 // Games
 size_t gameCursor = 0;
 
-double evalCalc(const String& expr);
+bool evalCalc(const String& expr, double& out);
+void calcPress(const char* key);
 String aiAskOpenRouter(const String& question);
 void drawCalculator();
 void drawAIChat();
@@ -845,8 +859,10 @@ void changeView(View next) {
         bluetoothAi::start();
     } else if (next == View::Calculator) {
         calcExpr = "0";
-        calcWaitingOperand = false;
         calcResult = 0;
+        calcNeg = false;
+        calcError = false;
+        calcShowResult = false;
         calcLastInput = millis();
     } else if (next == View::AiSetup) {
         editorGroup = 1;
@@ -1142,38 +1158,8 @@ void updateTools(bool select, bool next) {
             if (next) aiOffset = aiNext < aiText.length() ? aiNext : 0;
             break;
         case View::Calculator: {
-            static const char* calcKeys[] = {"7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+", "C"};
-            constexpr size_t calcKeyCount = sizeof(calcKeys) / sizeof(*calcKeys);
-            if (next) {
-                static size_t calcCursor = 0;
-                calcCursor = (calcCursor + 1) % calcKeyCount;
-            }
-            if (select) {
-                static size_t calcCursor = 0;
-                const char* key = calcKeys[calcCursor];
-                if (strcmp(key, "C") == 0) {
-                    calcExpr = "0";
-                    calcWaitingOperand = false;
-                    calcResult = 0;
-                } else if (strcmp(key, "=") == 0) {
-                    calcResult = evalCalc(calcExpr);
-                    calcExpr = String(calcResult);
-                    calcWaitingOperand = true;
-                } else if (strchr("+-*/.", key[0]) != nullptr) {
-                    if (!calcWaitingOperand) {
-                        calcExpr += key;
-                        calcWaitingOperand = true;
-                    }
-                } else {
-                    if (calcExpr == "0" || calcWaitingOperand) {
-                        calcExpr = key;
-                        calcWaitingOperand = false;
-                    } else {
-                        calcExpr += key;
-                    }
-                }
-                calcLastInput = millis();
-            }
+            if (next) calcCursor = (calcCursor + 1) % calcKeyCount;
+            if (select) calcPress(calcKeys[calcCursor]);
             break;
         }
         case View::AIChat:
@@ -1592,19 +1578,192 @@ void drawTool() {
     screen.pushSprite(0, 0);
 }
 
-double evalCalc(const String& expr) {
-    char buf[64];
-    expr.toCharArray(buf, sizeof(buf));
-    double a = 0, b = 0;
-    char op = 0;
-    int n = sscanf(buf, "%lf %c %lf", &a, &op, &b);
-    if (n < 3) return a;
-    switch (op) {
-        case '+': return a + b;
-        case '-': return a - b;
-        case '*': return a * b;
-        case '/': return b != 0 ? a / b : 0;
-        default: return a;
+struct CalcParser {
+    const char* p;
+    bool ok = true;
+    void ws() { while (*p == ' ') ++p; }
+    double expr() {
+        double v = term();
+        for (;;) {
+            ws();
+            if (*p == '+') { ++p; v += term(); }
+            else if (*p == '-') { ++p; v -= term(); }
+            else return v;
+        }
+    }
+    double term() {
+        double v = factor();
+        for (;;) {
+            ws();
+            if (*p == '*') { ++p; v *= factor(); }
+            else if (*p == '/') {
+                ++p;
+                const double r = factor();
+                if (r == 0) { ok = false; return 0; }
+                v /= r;
+            } else return v;
+        }
+    }
+    double factor() {
+        double v = unary();
+        for (;;) {
+            ws();
+            if (*p == '%') { ++p; v /= 100.0; } else return v;
+        }
+    }
+    double unary() {
+        ws();
+        if (*p == '-') { ++p; return -unary(); }
+        if (*p == '+') { ++p; return unary(); }
+        return power();
+    }
+    double power() {
+        const double base = primary();
+        ws();
+        if (*p == '^') { ++p; return pow(base, unary()); }
+        return base;
+    }
+    double primary() {
+        ws();
+        if (*p == '(') {
+            ++p;
+            const double v = expr();
+            ws();
+            if (*p == ')') ++p; else ok = false;
+            return v;
+        }
+        char* end = nullptr;
+        const double v = strtod(p, &end);
+        if (end == p) { ok = false; return 0; }
+        p = end;
+        return v;
+    }
+};
+
+bool evalCalc(const String& expr, double& out) {
+    CalcParser ps;
+    ps.p = expr.c_str();
+    const double v = ps.expr();
+    ps.ws();
+    if (!ps.ok || *ps.p != '\0' || !isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+static bool calcEndsOperand() {
+    if (calcExpr.isEmpty()) return false;
+    const char last = calcExpr[calcExpr.length() - 1];
+    return isdigit(static_cast<uint8_t>(last)) || last == ')' || last == '%';
+}
+
+static void calcAppend(const char* s) {
+    const char last = calcExpr.isEmpty() ? 0 : calcExpr[calcExpr.length() - 1];
+    if (calcExpr == "0") { calcExpr = s; return; }
+    if (!calcExpr.isEmpty() && calcEndsOperand()) return;
+    if (!calcExpr.isEmpty() && last != '(' && strchr("+-*/^", last) == nullptr) return;
+    calcExpr += s;
+}
+
+void calcPress(const char* key) {
+    calcLastInput = millis();
+    if (strcmp(key, "C") == 0) {
+        calcExpr = "0";
+        calcNeg = false;
+        calcError = false;
+        calcShowResult = false;
+        calcResult = 0;
+        return;
+    }
+    if (strcmp(key, "<-") == 0) {
+        if (calcExpr.length() > 1) calcExpr.remove(calcExpr.length() - 1);
+        else calcExpr = "0";
+        calcError = false;
+        calcShowResult = false;
+        return;
+    }
+    if (strcmp(key, "=") == 0) {
+        double v = 0;
+        if (evalCalc(calcExpr, v)) {
+            if (calcNeg) v = -v;
+            calcResult = v;
+            calcAns = v;
+            calcHasAns = true;
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%g", v);
+            calcExpr = buf;
+            calcNeg = false;
+            calcError = false;
+            calcShowResult = true;
+        } else {
+            calcError = true;
+            calcShowResult = false;
+        }
+        return;
+    }
+    if (strcmp(key, "+/-") == 0) {
+        calcNeg = !calcNeg;
+        calcShowResult = false;
+        return;
+    }
+    calcError = false;
+    calcShowResult = false;
+    if (strcmp(key, "pi") == 0) { calcAppend("3.14159265358979"); return; }
+    if (strcmp(key, "^2") == 0) {
+        if (calcEndsOperand()) calcExpr += "^2";
+        return;
+    }
+    if (strcmp(key, "Ans") == 0) {
+        if (calcHasAns) {
+            char buf[24];
+            snprintf(buf, sizeof(buf), "%g", calcAns);
+            calcAppend(buf);
+        }
+        return;
+    }
+    if (key[0] == '(') {
+        if (!calcEndsOperand()) calcExpr += '(';
+        return;
+    }
+    if (key[0] == ')') {
+        int open = 0, close = 0;
+        for (size_t i = 0; i < calcExpr.length(); ++i) {
+            if (calcExpr[i] == '(') ++open;
+            else if (calcExpr[i] == ')') ++close;
+        }
+        if (open > close && calcEndsOperand()) calcExpr += ')';
+        return;
+    }
+    if (strchr("+-*/%^", key[0]) != nullptr) {
+        const char last = calcExpr.isEmpty() ? 0 : calcExpr[calcExpr.length() - 1];
+        if (key[0] == '%' && !calcEndsOperand()) return;
+        if (strchr("+-*/^(", last) != nullptr) {
+            if (last == '(') {
+                if (key[0] != '-') return;
+                calcExpr += key;
+                return;
+            }
+            if (key[0] != '%') calcExpr[calcExpr.length() - 1] = key[0];
+            else calcExpr += key;
+            return;
+        }
+        calcExpr += key;
+        return;
+    }
+    if (key[0] == '.') {
+        int i = calcExpr.length() - 1;
+        bool hasDot = false;
+        while (i >= 0) {
+            const char c = calcExpr[i];
+            if (c == '.') { hasDot = true; break; }
+            if (strchr("+-*/^(", c) != nullptr) break;
+            --i;
+        }
+        if (!hasDot) calcAppend(".");
+        return;
+    }
+    if (isdigit(static_cast<uint8_t>(key[0]))) {
+        if (calcExpr == "0") calcExpr = key;
+        else calcExpr += key;
     }
 }
 
@@ -1663,41 +1822,58 @@ String aiAskOpenRouter(const String& question) {
 }
 
 void updateCalculator() {
-    if (millis() - calcLastInput > 30000) calcLastInput = millis();
+    if (millis() - calcLastInput > 30000) {
+        calcExpr = "0";
+        calcNeg = false;
+        calcError = false;
+        calcShowResult = false;
+        calcLastInput = millis();
+    }
 }
 
 void drawCalculator() {
-    toolHeader("Calculator", "M5: Press / B: Next");
-    screen.setTextDatum(middle_center);
-    screen.setFont(&fonts::Font2);
-    screen.setTextSize(1.5f);
-    screen.setTextColor(hourColor);
-    textLine(calcExpr, 60);
+    toolHeader("Calculator", "M5: Enter / B: Next");
+    screen.setTextDatum(middle_right);
+
+    String shown = calcExpr;
+    if (calcNeg && shown != "0") shown = "-" + shown;
+    if (calcError) shown = "Error";
+    screen.setFont(&fonts::FreeSansBold12pt7b);
+    screen.setTextSize(1);
+    while (screen.textWidth(shown) > 120 && shown.length() > 1) shown.remove(0, 1);
+    screen.setTextColor(calcError ? 0xFF9B9B : hourColor);
+    screen.drawString(shown, 129, 58);
+
     screen.setFont(&fonts::Font2);
     screen.setTextSize(1);
-    screen.setTextColor(dateColor);
-    if (calcResult != 0) {
+    screen.setTextDatum(middle_center);
+    if (calcShowResult) {
         char buf[32];
         snprintf(buf, sizeof(buf), "= %g", calcResult);
-        textLine(buf, 100);
+        screen.setTextColor(0x9DE5B0);
+        screen.drawString(buf, center, 88);
+    } else {
+        screen.setTextColor(dateColor);
+        screen.drawString(calcHasAns ? "Ans ready" : " ", center, 88);
     }
-    static const char* calcKeys[] = {"7", "8", "9", "/", "4", "5", "6", "*", "1", "2", "3", "-", "0", ".", "=", "+", "C"};
-    constexpr size_t calcKeyCount = sizeof(calcKeys) / sizeof(*calcKeys);
-    static size_t calcCursor = 0;
-    const int cols = 4;
-    const int rows = 5;
-    const int bw = 26, bh = 22;
-    const int bx = 8, by = 130;
+
+    constexpr int cols = 5, rows = 5;
+    const int kw = 23, kh = 18, kgx = 3, kgy = 2;
+    const int kx0 = 4, ky0 = 108;
     for (size_t i = 0; i < calcKeyCount; ++i) {
-        int cx = bx + (i % cols) * (bw + 4);
-        int cy = by + (i / cols) * (bh + 4);
-        bool active = (i == calcCursor);
-        screen.fillRoundRect(cx, cy, bw, bh, 4, active ? 0x584176 : 0x292335);
-        screen.setTextColor(active ? 0xDBC3FF : dateColor);
-        screen.setTextDatum(middle_center);
-        screen.drawString(calcKeys[i], cx + bw / 2, cy + bh / 2);
+        const int cx = kx0 + (i % cols) * (kw + kgx);
+        const int cy = ky0 + (i / cols) * (kh + kgy);
+        const bool active = (i == calcCursor);
+        const char* k = calcKeys[i];
+        uint32_t bg = 0x292335, fg = dateColor;
+        if (k[0] == 'C' || strcmp(k, "<-") == 0) { bg = 0x4A2E3E; fg = 0xFF9B9B; }
+        else if (strcmp(k, "=") == 0 || strcmp(k, "Ans") == 0 || strcmp(k, "+/-") == 0) { bg = 0x584176; fg = 0xDBC3FF; }
+        else if (strchr("/ *-+%^()", k[0]) != nullptr || strcmp(k, "pi") == 0 || strcmp(k, "^2") == 0) { bg = 0x3A2E55; }
+        if (active) { bg = 0x6B4E8F; fg = 0xFFFFFF; }
+        screen.fillRoundRect(cx, cy, kw, kh, 4, bg);
+        screen.setTextColor(fg);
+        screen.drawString(k, cx + kw / 2, cy + kh / 2);
     }
-    textLine(status, 214);
 }
 
 void drawAIChat() {
