@@ -338,6 +338,7 @@ void toolHeader(const char* title, const char* footer = "Hold M5: Back") {
     (void)title;
     screen.fillScreen(background);
     drawBattery();
+    screen.setTextDatum(middle_center);
     screen.setFont(&fonts::Font2);
     screen.setTextColor(dateColor);
     textLine(footer, 220);
