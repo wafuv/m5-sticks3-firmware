@@ -1,4 +1,6 @@
 #include "games.h"
+#include "BoykisserStickS3.h"
+#include <esp_system.h>
 
 #include <M5Unified.h>
 #include <Arduino.h>
@@ -18,7 +20,8 @@ constexpr uint32_t COL_BAD = 0xFF9B9B;
 constexpr uint32_t COL_WARN = 0xFFB36B;
 
 M5Canvas cv(&M5.Display);
-M5Canvas catCv(&M5.Display);
+boykisser::Cat furryCat;
+bool furryDirty = true;
 bool ready = false;
 int current = -1;
 uint32_t holdStart = 0;
@@ -48,22 +51,10 @@ struct State {
     int cupX = 0, itX = 0;
     float itY = 0;
     int itKind = 0, spawnAt = 0;
-    // furry generator
-    uint32_t fur = 0, ink = 0, blush = 0, bg = 0;
-    int pattern = 0, eyes = 0, gear = 0, tilt = 0, serial = 0;
-    String caption;
+
 };
 State s;
 
-uint16_t c565(uint32_t rgb) {
-    return ((rgb >> 19) & 0x1F) << 11 | ((rgb >> 10) & 0x3F) << 5 | ((rgb >> 3) & 0x1F);
-}
-uint16_t mix565(uint16_t a, uint16_t b, int t256) {
-    const int r = ((a >> 11) & 31) * (256 - t256) / 256 + ((b >> 11) & 31) * t256 / 256;
-    const int g = ((a >> 5) & 63) * (256 - t256) / 256 + ((b >> 5) & 63) * t256 / 256;
-    const int bl = (a & 31) * (256 - t256) / 256 + (b & 31) * t256 / 256;
-    return (r << 11) | (g << 5) | bl;
-}
 int rnd(int n) { return n > 0 ? random(0, n) : 0; }
 
 void header(const char* name) {
@@ -495,140 +486,32 @@ void catchDraw() {
 }
 
 // ---------------- Furry generator ----------------
-struct Preset { uint32_t fur, ink, blush, bg; int pattern, eyes, gear, tilt; };
-const Preset presets[] = {
-    {0xF9F9F9, 0x161225, 0xFF466D, 0xD9CBFF, 0, 0, 2, 0},   // classic
-    {0xB8C5FF, 0x221939, 0xD5458F, 0x2A285C, 2, 1, 3, -8},   // night
-    {0xFFDFEC, 0x54213F, 0xE93E75, 0xFFC0D9, 1, 2, 1, 0},     // berry
-    {0xE4FFEF, 0x133838, 0xF44A79, 0x9FEDD0, 0, 0, 0, 8},     // mint
-};
-const char* captions[] = {"", "кот.exe", "мяу.exe", "furry.exe", "good cat", "кот на максималках"};
-
 void furryRandomize() {
-    const Preset& p = presets[rnd(4)];
-    s.fur = c565(p.fur); s.ink = c565(p.ink); s.blush = c565(p.blush); s.bg = c565(p.bg);
-    s.pattern = rnd(4) == 3 ? 3 : p.pattern;      // sometimes transparent
-    if (s.pattern == 0 && rnd(2)) s.pattern = rnd(2) ? 0 : 2;
-    s.eyes = rnd(3);
-    s.gear = rnd(4);
-    s.tilt = (rnd(3) - 1) * 8;
-    s.caption = captions[rnd(6)];
-    ++s.serial;
+    furryCat.generate([]() -> uint32_t { return esp_random(); });
+    furryDirty = true;
 }
+
 void furryStart() {
-    s.score = 0; s.over = 0;
-    s.serial = 0;
+    s.over = 0;
+    holdStart = 0;
     furryRandomize();
-    s.tick = millis();
-}
-
-void star4(int cx, int cy, int r, uint16_t color, M5Canvas& c) {
-    c.drawLine(cx - r, cy, cx + r, cy, color);
-    c.drawLine(cx, cy - r, cx, cy + r, color);
-    c.fillCircle(cx, cy, max(1, r / 3), color);
-}
-void heart(int cx, int cy, int r, uint16_t color, M5Canvas& c) {
-    c.fillCircle(cx - r / 2, cy - r / 3, r / 2, color);
-    c.fillCircle(cx + r / 2, cy - r / 3, r / 2, color);
-    c.fillTriangle(cx - r, cy, cx + r, cy, cx, cy + r, color);
-}
-
-void drawCat(uint16_t fur, uint16_t ink, uint16_t blush, int eyes, int gear, M5Canvas& c) {
-    // canvas is 120x120, cat centered ~ (60,62)
-    const uint16_t innerEar = mix565(fur, 0xFFFFFF, 90);
-    // tail
-    for (int i = 0; i < 8; ++i)
-        c.fillCircle(88 + i / 3, 88 - i * 3, 6 - i / 4, fur);
-    // body
-    c.fillEllipse(60, 76, 30, 34, fur);
-    // head
-    c.fillCircle(60, 42, 24, fur);
-    // ears
-    c.fillTriangle(40, 30, 32, 6, 54, 22, fur);
-    c.fillTriangle(80, 30, 88, 6, 66, 22, fur);
-    c.fillTriangle(41, 27, 36, 13, 50, 22, innerEar);
-    c.fillTriangle(79, 27, 84, 13, 70, 22, innerEar);
-    // outline accents
-    c.drawCircle(60, 42, 24, ink);
-    // eyes
-    if (eyes == 0) {  // classic
-        c.fillCircle(51, 40, 3, ink);
-        c.fillCircle(69, 40, 3, ink);
-        c.fillCircle(52, 39, 1, 0xFFFFFF);
-        c.fillCircle(70, 39, 1, 0xFFFFFF);
-    } else if (eyes == 1) {  // wink
-        c.drawCircle(51, 40, 4, ink);
-        c.drawLine(65, 40, 73, 40, ink);
-    } else {  // love
-        heart(51, 40, 7, blush, c);
-        heart(69, 40, 7, blush, c);
-    }
-    // blush cheeks
-    c.fillEllipse(44, 50, 5, 3, blush);
-    c.fillEllipse(76, 50, 5, 3, blush);
-    // nose + mouth
-    c.fillTriangle(58, 48, 62, 48, 60, 51, ink);
-    c.drawLine(60, 51, 60, 54, ink);
-    c.drawLine(60, 54, 55, 57, ink);
-    c.drawLine(60, 54, 65, 57, ink);
-    // whiskers
-    for (int i = -1; i <= 1; ++i) {
-        c.drawLine(38, 48 + i * 4, 24, 46 + i * 5, ink);
-        c.drawLine(82, 48 + i * 4, 96, 46 + i * 5, ink);
-    }
-    // gear
-    if (gear == 1) {  // bow on right ear
-        c.fillTriangle(74, 20, 62, 14, 72, 28, blush);
-        c.fillTriangle(74, 20, 84, 12, 78, 30, blush);
-        c.fillCircle(74, 21, 3, c565(0xFFFFFF));
-    } else if (gear == 2) {  // glasses
-        c.drawCircle(51, 40, 8, ink);
-        c.drawCircle(69, 40, 8, ink);
-        c.drawLine(59, 40, 61, 40, ink);
-        c.drawLine(43, 38, 36, 34, ink);
-        c.drawLine(77, 38, 84, 34, ink);
-    } else if (gear == 3) {  // sparkles
-        star4(30, 22, 6, 0xFFE27C, c);
-        star4(92, 16, 7, 0xFFE27C, c);
-        star4(96, 60, 4, 0xFFE27C, c);
-    }
 }
 
 void furryDraw() {
-    cv.fillScreen(s.bg);
-    // background pattern
-    if (s.pattern == 0 || s.pattern == 2) {  // dots / stars
-        const uint16_t dot = mix565(s.bg, 0xFFFFFF, 70);
-        for (int y = 12; y < H; y += 20)
-            for (int x = 12; x < W; x += 20) {
-                if (s.pattern == 0) cv.fillCircle(x, y, 1, dot);
-                else if ((x + y) % 40 == 24) star4(x, y, 3, dot, cv);
-            }
-    } else if (s.pattern == 1) {  // solid overlay band
-        cv.fillRect(0, 0, W, 8, mix565(s.bg, s.ink, 24));
-    }
-    // cat sprite (tilt approximated by horizontal shift)
-    catCv.fillScreen(s.bg);
-    drawCat(s.fur, s.ink, s.blush, s.eyes, s.gear, catCv);
-    cv.pushImage(W / 2 - 60 + s.tilt, 56, 120, 120, catCv.getBuffer(), true);
-    // header-ish labels
-    cv.setFont(&fonts::Font2);
-    cv.setTextSize(1);
-    cv.setTextDatum(top_left);
-    cv.setTextColor(s.ink);
-    char buf[32];
-    snprintf(buf, sizeof(buf), "cat #%02d", s.serial);
-    cv.drawString(buf, 6, 4);
-    cv.setTextDatum(top_right);
-    cv.drawString("FURRY", W - 6, 4);
-    cv.setTextDatum(top_left);
-    if (!s.caption.isEmpty()) {
-        cv.setFont(&fonts::FreeSansBold12pt7b);
-        cv.setTextDatum(bottom_center);
-        cv.drawString(s.caption, W / 2, H - 4);
-        cv.setTextDatum(top_left);
-    }
-    footer("A: new cat");
+    furryCat.render(W, H,
+        [](int x, int y, int w, int h, uint32_t rgb) {
+            cv.fillRect(x, y, w, h, rgb);
+        },
+        [](int x, int y, int w, int h) {
+            cv.fillRoundRect(x, y, w, h, 8, 0x251A40);
+            cv.setFont(&fonts::Font2);
+            cv.setTextSize(1);
+            cv.setTextDatum(middle_center);
+            cv.setTextColor(0xFFFFFF);
+            cv.drawString("A: Generate", x + w / 2, y + h / 2);
+            cv.setTextDatum(top_left);
+        });
+    furryDirty = false;
 }
 
 // ---------------- dispatch ----------------
@@ -673,7 +556,7 @@ const Entry entries[] = {
     {"Breakout", "hold A/B: move", false, true, breakoutStart, breakoutUpdate, breakoutDraw, inputBreakout},
     {"Pong", "hold A: up / B: down", false, true, pongStart, pongUpdate, pongDraw, inputPong},
     {"Catch", "hold A: left / B: right", false, true, catchStart, catchUpdate, catchDraw, inputCatch},
-    {"Furry Generator", "A: new cat", true, false, furryStart, nullptr, furryDraw, inputFurry},
+    {"Furry Generator", "A: Generate", true, false, furryStart, nullptr, furryDraw, inputFurry},
 };
 
 }  // namespace
@@ -681,8 +564,6 @@ const Entry entries[] = {
 void begin() {
     if (!ready) {
         cv.createSprite(W, H);
-        catCv.createSprite(120, 120);
-        catCv.setColorDepth(16);
         ready = true;
     }
 }
@@ -703,6 +584,7 @@ bool frame() {
     const Entry& e = entries[current];
     if (exitRequested(e.bothExit)) return true;
     if (e.input) e.input();
+    if (e.isFurry && !furryDirty) return false;
     if (e.update && !s.over) e.update();
     e.draw();
     if (s.over) gameOverPanel();
