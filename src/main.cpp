@@ -23,6 +23,7 @@
 #include "weather.h"
 #include "wifi_transfer.h"
 #include "games.h"
+#include "hacker.h"
 
 namespace {
 
@@ -40,7 +41,7 @@ constexpr uint32_t weatherConnectionMs = 20000;
 enum class View { Menu, Clock, Timer, Alarm, SetTime, Display, Power, Weather, Ir, IrCapture, IrFiles, IrManage,
                   IrRename, IrDelete, IrButtons, IrFavorites, IrWifi, IrBle, Motion, Mic, Speaker, Wifi, WifiName,
                   WifiPassword, WifiSaved, Settings, Ai, AiAsk, AiSetup, AIChat, Calculator, GameSelect,
-                  GamePlay, Brightness, UiFlow };
+                  GamePlay, Brightness, UiFlow, Hacker };
 struct MenuItem { View view; const char* title; };
 constexpr MenuItem menu[] = {
     {View::Clock, "Clock"}, {View::Weather, "Weather"}, {View::Ir, "IR remote"},
@@ -48,6 +49,7 @@ constexpr MenuItem menu[] = {
     {View::Wifi, "Wi-Fi"}, {View::Settings, "Settings"},
     {View::Ai, "Bluetooth AI"}, {View::Calculator, "Calculator"}, {View::AIChat, "AI"}, {View::GameSelect, "Games"},
     {View::IrWifi, "Wi-Fi remote"},
+    {View::Hacker, "Hacker"},
     {View::UiFlow, "Bruce"},
 };
 constexpr MenuItem settingsMenu[] = {
@@ -333,13 +335,9 @@ void drawClock(const tm* localTime) {
 }
 
 void toolHeader(const char* title, const char* footer = "Hold M5: Back") {
+    (void)title;
     screen.fillScreen(background);
     drawBattery();
-    screen.setTextDatum(middle_center);
-    screen.setFont(&fonts::FreeSansBold12pt7b);
-    screen.setTextSize(1);
-    screen.setTextColor(hourColor);
-    textLine(title, 42);
     screen.setFont(&fonts::Font2);
     screen.setTextColor(dateColor);
     textLine(footer, 220);
@@ -878,6 +876,8 @@ void changeView(View next) {
     } else if (next == View::GamePlay) {
         games::begin();
         games::start(gameCursor % games::count());
+    } else if (next == View::Hacker) {
+        hacker::begin();
     }
 }
 
@@ -2318,6 +2318,11 @@ void loop() {
         }
     } else if (view == View::Clock && redraw) {
         drawClock(nullptr);
+    } else if (view == View::Hacker) {
+        if (!blanked && hacker::frame()) {
+            changeView(View::Menu);
+            redraw = true;
+        }
     } else if (view == View::GamePlay) {
         if (!blanked && games::frame()) {
             changeView(View::GameSelect);
