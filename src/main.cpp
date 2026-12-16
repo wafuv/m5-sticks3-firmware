@@ -402,8 +402,8 @@ void drawClock(const tm* localTime) {
         textLine(date, 152, 110);
     } else {
         // Analog faces 2 (h/m/s) and 3 (h/m only, larger)
-        const int cx = 67, cy = clockFace == 3 ? 112 : 110;
-        const int r = clockFace == 3 ? 96 : 88;
+        const int cx = 67, cy = clockFace == 3 ? 110 : 112;
+        const int r = clockFace == 3 ? 64 : 60;
         screen.drawCircle(cx, cy, r, 0x584176);
         screen.drawCircle(cx, cy, r - 1, 0x2F283E);
         for (int i = 0; i < 60; ++i) {
